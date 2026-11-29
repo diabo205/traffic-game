@@ -409,6 +409,7 @@ function finalize(p: Proto, keepWheels: boolean): void {
         const mergedWheel = allSameTextured
           ? mergeMeshes(w, wMeshes, firstMat, 'wheel_tex', false)
           : mergeMeshesVC(w, wMeshes, 'wheel_vc', false);
+        if (mergedWheel) wheelSet.add(mergedWheel);
         for (const ch of [...w.children]) {
           if (ch !== mergedWheel) w.remove(ch);
         }
