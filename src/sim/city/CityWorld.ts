@@ -18,6 +18,8 @@ import { Stunts } from './Stunts';
 const RESTITUTION = 0.15;
 const TRAFFIC_RESTITUTION = 0.1;
 const HIT_COOLDOWN = 36;
+/** Shared player collision invulnerability window (0.45s at 60 Hz). */
+const DAMAGE_IFRAME_TICKS = 27;
 /** Base city top speed for the Alto (m/s, ~100 km/h). */
 const CITY_TOP_SPEED = 27.8;
 /** Rough NPC roof heights, for jumping over traffic. */
@@ -220,12 +222,16 @@ export class CityWorld {
     return out;
   }
 
-  private damage(amount: number): void {
-    if (amount <= 0 || this.level.phase !== 'running' || this.wreckTicks > 0) return;
+  private damage(amount: number): number {
+    if (amount <= 0 || this.level.phase !== 'running' || this.wreckTicks > 0) return 0;
+    if (this.tick - this.player.lastDamageTick < DAMAGE_IFRAME_TICKS) return 0;
     const grace = this.postLandGrace > 0 ? 0.35 : 1;
     const scaled = amount * this.player.spec.damageRes * grace;
+    if (scaled <= 0) return 0;
+    this.player.lastDamageTick = this.tick;
     this.player.integrity = Math.max(0, this.player.integrity - scaled);
     this.level.stats.damageTaken += scaled;
+    return scaled;
   }
 
   private applySurface(): void {
@@ -465,7 +471,7 @@ export class CityWorld {
     // Already scraping along this wall: steering back into it isn't a new crash
     // unless it's a real hit (well above the scrape threshold).
     const hitThresh = fresh ? (intoNorm < 0.5 ? 5.5 : 3) : 8;
-    if (impact > hitThresh && this.tick - this.lastWallHitTick > HIT_COOLDOWN) {
+    if (impact > hitThresh && this.tick - this.lastWallHitTick > HIT_COOLDOWN && this.tick - p.lastDamageTick >= DAMAGE_IFRAME_TICKS) {
       this.lastWallHitTick = this.tick;
       const dmg = Math.min(30, (impact - 3) * (intoNorm < 0.5 ? 1.1 : 1.7));
       this.damage(dmg);
@@ -602,7 +608,7 @@ export class CityWorld {
       n.speed = Math.max(0, n.speed - shove * 0.8);
 
       const impact = -rel;
-      if (impact > 1.5 && this.tick - n.lastHitTick > HIT_COOLDOWN) {
+      if (impact > 1.5 && this.tick - n.lastHitTick > HIT_COOLDOWN && this.tick - p.lastDamageTick >= DAMAGE_IFRAME_TICKS) {
         n.lastHitTick = this.tick;
         const dmg = trafficDamage(impact, spec.damage);
         this.damage(dmg);

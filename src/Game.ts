@@ -334,6 +334,12 @@ export class Game {
     }
   }
 
+  private deductBank(delta: number): void {
+    this.garageStore.deductBank(delta);
+    this.hud.setVehicle(this.vehicle, this.garageStore.bank);
+    this.carSelectScreen.setBank(this.garageStore.bank);
+  }
+
   private async selectVehicle(v: PlayerVehicle, save = true): Promise<void> {
     if (!this.garageStore.isVehicleUnlocked(v)) {
       this.toastNow(`NEED RS ${VEHICLE_COST[v].toLocaleString('en-PK')} TOTAL IN BANK`, false);
@@ -909,6 +915,7 @@ export class Game {
     const prevPos = Math.max(0, this.lastTrackedMoney);
     const curPos = Math.max(0, f.money);
     if (curPos > prevPos) this.addBank(curPos - prevPos);
+    else if (curPos < prevPos) this.deductBank(prevPos - curPos);
     this.lastTrackedMoney = f.money;
     const p = w.player;
     const px = p.prevX + (p.x - p.prevX) * (this.accumulator / DT);
@@ -955,11 +962,15 @@ export class Game {
       case 'zone':
         this.hud.showBanner(e.banner);
         break;
-      case 'checkpoint':
-        this.toastNow(`+${e.bonus}s · +15% HP · ${e.label}`);
+      case 'checkpoint': {
+        const reward = e.reward ?? 0;
+        if (reward > 0) this.addBank(reward);
+        const rewardTag = reward > 0 ? ` · +Rs ${reward}` : '';
+        this.toastNow(`+${e.bonus}s · +15% HP${rewardTag} · ${e.label}`);
         this.audio.chime();
         this.vibrate([20, 35, 30]);
         break;
+      }
       case 'shiftStart':
         this.hud.showShiftOver(null);
         if (!this.hadFirstShift) {
@@ -1092,6 +1103,7 @@ export class Game {
       case 'stunt':
         this.hud.showStunt(e.label, e.points);
         this.audio.stunt(e.mult);
+        if (this.world.mode === 'route') this.addBank(e.points);
         break;
       case 'comboEnd':
         if (e.mult > 1 || e.total >= 200) {
@@ -1152,8 +1164,8 @@ export class Game {
           const left = +this.world.level.timeLeft.toFixed(1);
           const prevWin = prev.startsWith('win:') ? Number(prev.slice(4)) || 0 : 0;
           if (left > prevWin) storageSet(rKey, `win:${left.toFixed(1)}`);
-          this.addBank(300);
-          this.toastNow('CLIFTON REACHED! +RS 300 BANKED');
+          this.addBank(150);
+          this.toastNow('CLIFTON REACHED! +RS 150 BANKED');
           this.audio.fanfare(2);
         } else if (!prev.startsWith('win:')) {
           const pct = Math.round(this.world.level.progress * 100);

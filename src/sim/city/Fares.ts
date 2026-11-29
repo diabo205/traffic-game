@@ -65,12 +65,12 @@ const WAITING = 6;
 const SPAWN_MIN = 35;
 const SPAWN_MAX = 185;
 const DESPAWN = 260;
-export const SHIFT_START = 105;
-const BOARD_TIME = 0.55;
-const ALIGHT_TIME = 0.32;
+export const SHIFT_START = 125;
+const BOARD_TIME = 0.35;
+const ALIGHT_TIME = 0.2;
 const BOARD_RADIUS = 6;
 const DROP_RADIUS = 10;
-const STOP_SPEED = 3.2;
+const STOP_SPEED = 4.0;
 
 export class Fares {
   readonly spots: Spot[] = [];
@@ -150,10 +150,10 @@ export class Fares {
   /** Grade the shift into an arcade license rank. */
   shiftRank(stuntScore: number): ShiftRank {
     const pts = this.shiftEarnings + this.shiftFares * 120 + stuntScore * 0.04;
-    if (pts >= 2800) return 'S';
-    if (pts >= 1900) return 'A';
-    if (pts >= 1100) return 'B';
-    if (pts >= 500) return 'C';
+    if (pts >= 2000) return 'S';
+    if (pts >= 1400) return 'A';
+    if (pts >= 900) return 'B';
+    if (pts >= 450) return 'C';
     return 'D';
   }
 
@@ -219,8 +219,8 @@ export class Fares {
   private board(w: Passenger, p: PlayerCar, events: SimEvent[]): void {
     const place = this.places[w.dest];
     const dist = this.routeLength(p.x, p.z, p.heading, place);
-    const pace = w.kind === 'vip' ? 9.8 : 9.0;
-    const pad = w.kind === 'vip' ? 6 : 8;
+    const pace = w.kind === 'vip' ? 8.2 : 7.5;
+    const pad = w.kind === 'vip' ? 8 : 10;
     const limit = Math.max(14, Math.round(dist / pace + pad));
     const stops = w.kind === 'party' ? 2 : 1;
     const partyCount = w.kind === 'party' ? (p.vehicle === 'minibus' ? 3 : 2) : 1;
@@ -243,8 +243,8 @@ export class Fares {
 
   private pickDest(fromX: number, fromZ: number, exclude = -1, maxRoute = Infinity): number {
     if (this.places.length <= 1) return 0;
-    const preferShort = this.shiftFares < 2 || maxRoute < Infinity;
-    const maxCrow = this.shiftFares < 2 ? 480 : maxRoute < Infinity ? maxRoute : Infinity;
+    const preferShort = this.shiftFares < 3 || maxRoute < Infinity;
+    const maxCrow = this.shiftFares < 3 ? 460 : maxRoute < Infinity ? maxRoute : Infinity;
     const cands: number[] = [];
     for (let k = 0; k < 28 && cands.length < (preferShort ? 10 : 5); k++) {
       const c = this.rng.int(0, this.places.length - 1);
@@ -270,8 +270,8 @@ export class Fares {
       return dest;
     }
     if (preferShort) {
-      const cap = this.shiftFares < 2 ? Math.min(maxRoute, 540) : maxRoute;
-      const targetLen = this.shiftFares === 0 ? 290 : 380;
+      const cap = this.shiftFares < 3 ? Math.min(maxRoute, 460) : maxRoute;
+      const targetLen = this.shiftFares === 0 ? 240 : 310;
       let best = cands[0];
       let bestScore = Infinity;
       for (const c of cands) {
@@ -303,7 +303,7 @@ export class Fares {
       const nextDest = this.pickDest(p.x, p.z, f.dest, 720);
       const nextPlace = this.places[nextDest];
       const nextDist = this.routeLength(p.x, p.z, p.heading, nextPlace);
-      const nextLimit = Math.max(14, Math.round(nextDist / 9.0 + 7));
+      const nextLimit = Math.max(14, Math.round(nextDist / 7.5 + 9));
       const carry = Math.min(12, Math.round(f.timeLeft * 0.45));
       f.dest = nextDest;
       f.distance = nextDist;
@@ -336,7 +336,10 @@ export class Fares {
     const tip = frac > 0.5 ? Math.round((base * 0.5) / 10) * 10 : frac > 0.25 ? Math.round((base * 0.2) / 10) * 10 : 0;
     const distSec = Math.round(f.distance / 110);
     const kindSec = f.kind === 'vip' ? 5 : f.kind === 'chai' && f.spills === 0 ? 3 : 0;
-    const bonus = Math.round((8 + distSec + 12 * frac + kindSec) * (1 + Math.min(3, Math.max(0, this.chain - 1)) * 0.1));
+    const speedBonus = frac > 0.5 ? 6 : frac > 0.25 ? 4 : 0;
+    const bonus =
+      Math.round((8 + distSec + 12 * frac + kindSec) * (1 + Math.min(3, Math.max(0, this.chain - 1)) * 0.1)) +
+      speedBonus;
     this.money += base + tip;
     this.shiftEarnings += base + tip;
     this.shiftFares++;

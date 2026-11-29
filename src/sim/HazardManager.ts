@@ -184,10 +184,11 @@ export class HazardManager {
 
   private addRoadblock(rng: Rng, z: number): void {
     const road = sampleRoad(z);
-    const open = rng.int(0, road.lanes - 1);
+    const openSpan = road.lanes >= 4 ? 2 : 1;
+    const open = rng.int(0, Math.max(0, road.lanes - openSpan));
     const id = this.roadblocks.length;
     const openMin = road.left + open * road.laneWidth;
-    const openMax = openMin + road.laneWidth;
+    const openMax = openMin + road.laneWidth * openSpan;
     this.roadblocks.push({ id, z, openMin, openMax, openX: (openMin + openMax) / 2 });
     const leftEdge = road.left - road.shoulder;
     for (const rowZ of [z, z + ROADBLOCK_ROW_GAP]) {

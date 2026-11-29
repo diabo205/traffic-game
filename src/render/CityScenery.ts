@@ -5,7 +5,8 @@ import type { CityLink, CityMap } from '../sim/city/cityMap';
 import { PATCHED_ROUNDABOUTS, ringOuterR } from '../sim/city/saddarPatches';
 import { pointObbDistance } from '../sim/math';
 import { Rng } from '../sim/rng';
-import { GROUND_FLOOR_H, makeFacadeMaterial, setFacadeNight, STOREY_H } from './facadeMaterial';
+import { CITY_ARCHETYPE_COUNT, createCityFacadeAtlases } from './cityFacades';
+import { GROUND_FLOOR_H, makeCityFacadeMaterial, setFacadeTimeOfDay, STOREY_H } from './facadeMaterial';
 import { buildParkedBikeGeometry, PARKED_BIKE_COLORS } from './parkedBikes';
 import type { TimeOfDay } from './Renderer';
 import { buildSaddarLandmark } from './SaddarLandmarks';
@@ -13,18 +14,16 @@ import { paint } from './strip';
 import {
   asphaltTexture,
   BANNER_COUNT,
-  contactShadowTexture,
+  buildingContactShadowTexture,
   dirtTexture,
   flagPavingTexture,
   kerbStripeTexture,
   lawnTexture,
   NEON_H_COUNT,
   NEON_V_COUNT,
-  neonHAtlas,
+  neonAtlas,
   neonHAtlasUv,
-  neonVAtlas,
   neonVAtlasUv,
-  saddarFacadeAtlas,
   SHOP_SIGN_COUNT,
   shopSignAtlas,
   shopSignAtlasUv,
@@ -94,14 +93,81 @@ class Tris {
 
 const WHITE = new THREE.Color('#ffffff');
 const PARK_TINT = new THREE.Color('#8ecf6e');
+const PAVE_TINT = new THREE.Color('#e4dfd5');
+const PAVE_PARK_TINT = PARK_TINT.clone().multiply(PAVE_TINT);
 const UP: V3 = [0, 1, 0];
 const CHUNK_SIZE = 200;
 const CHUNK_CULL_DIST = 420;
 
-const BUILDING_COLORS = [
-  '#d9c9a3', '#cdb48a', '#e3dccb', '#bfae8e', '#d6c2a0', '#c9bba3',
-  '#e0cfae', '#b8a888', '#cfd0c8', '#e6d3b0', '#c7b593', '#ddd2bd',
-];
+interface ArchetypeStyleSpec {
+  bayW: number;
+  walls: readonly string[];
+  trims: readonly string[];
+  uniformUpper?: boolean;
+}
+
+const ARCHETYPE_STYLES: Readonly<Record<number, ArchetypeStyleSpec>> = {
+  // 0: Heritage Gizri Sandstone
+  0: {
+    bayW: 3.5,
+    walls: ['#e3c17a', '#d7af66', '#e7cf98', '#cfa870', '#c87358', '#d9ba7b'],
+    trims: ['#f4ebd3', '#efe2c2', '#e8d7b2'],
+  },
+  // 1: Old Saddar Plaster & Timber Verandah
+  1: {
+    bayW: 3.35,
+    walls: ['#ede5d2', '#d7e2cc', '#cddce2', '#e8cfc0', '#eadcb3', '#d8d4ca', '#dce4d8', '#e5c6b0'],
+    trims: ['#f5f1e6', '#e8e0ce', '#f2ece0'],
+  },
+  // 2: Mid-Century Concrete Commercial Plaza
+  2: {
+    bayW: 3.8,
+    walls: ['#e2dfd7', '#d2d7da', '#d8d2c6', '#cfd6d2', '#e5ded0', '#c8cfd4'],
+    trims: ['#3d454c', '#c96a48', '#2c4c64', '#ece8df', '#586268'],
+  },
+  // 3: Modern Tinted-Glass Tower
+  3: {
+    bayW: 3.6,
+    walls: ['#d4dce2', '#c8d4dc', '#dfe4e6', '#cbd5cc'],
+    trims: ['#32424e', '#4b5a64', '#263846', '#7b8a94', '#1d364a'],
+    uniformUpper: true,
+  },
+  // 4: Karachi Residential Apartment Walk-Up
+  4: {
+    bayW: 3.45,
+    walls: ['#eae4d6', '#d6e0d4', '#d4dfe6', '#e9d9c8', '#dcdad3', '#e6d3cb'],
+    trims: ['#f4f1ea', '#8a959c', '#a38972', '#cfd4d8'],
+  },
+  // 5: Dense Old-Quarter Bazaar Tenement
+  5: {
+    bayW: 3.1,
+    walls: ['#e2d8c5', '#d5dfc8', '#d0dbe0', '#e3c7b4', '#e4d8a8', '#cfc9be'],
+    trims: ['#efe9dc', '#b47858', '#527385', '#c8b48e'],
+  },
+  // 6: Classical Civic / Institutional Sandstone
+  6: {
+    bayW: 3.7,
+    walls: ['#e5c98d', '#d8b778', '#c66d54', '#ead9b3'],
+    trims: ['#f7efe0', '#efe2c6'],
+  },
+  // 7: Contemporary Tile/Composite Market Complex
+  7: {
+    bayW: 3.6,
+    walls: ['#e6eaed', '#d8e0e6', '#ebe6dc', '#d4dedc'],
+    trims: ['#1e5a78', '#b83e2b', '#2d6a4f', '#374151', '#d97706'],
+  },
+};
+
+const HERITAGE_LM_KINDS = new Set([
+  'frere_hall', 'empress', 'sindh_high_court', 'dj_science_college', 'st_patricks',
+  'grammar_school', 'merewether_tower', 'cantt_station', 'ymca', 'sindh_secretariat', 'press_club',
+]);
+const PLAZA_LM_KINDS = new Set([
+  'atrium_mall', 'panorama_centre', 'rainbow_centre', 'gul_plaza', 'tibet_centre', 'madina_mall', 'lucky_star',
+]);
+const BAZAAR_LM_KINDS = new Set([
+  'bohri_bazaar', 'burns_road', 'regal_chowk', 'zainab_market', 'dawakhana', 'pakistan_chowk',
+]);
 
 const ZERO_MAT = new THREE.Matrix4().compose(
   new THREE.Vector3(0, -500, 0),
@@ -415,9 +481,12 @@ export class CityScenery {
 
   private readonly repeatTexCache = new Map<object, THREE.Texture>();
   private readonly repeatMatCache = new Map<string, THREE.MeshLambertMaterial>();
+  private readonly castShadows: boolean;
+  private readonly lowSpec: boolean;
 
   constructor(lowSpec: boolean) {
-    void lowSpec;
+    this.lowSpec = lowSpec;
+    this.castShadows = !lowSpec;
     const map = cityMap();
     this.ground(map);
     this.roads(map);
@@ -529,7 +598,7 @@ export class CityScenery {
       });
       this.repeatMatCache.set(key, mat);
       this.ownedMats.push(mat);
-      if (emTex || emissiveHex !== '000000') {
+      if (emTex || emissiveHex !== '#000000') {
         this.litProps.push(mat);
       }
     }
@@ -537,8 +606,7 @@ export class CityScenery {
   }
 
   setTimeOfDay(tod: TimeOfDay): void {
-    const night = tod === 'night' ? 0.95 : tod === 'monsoon' ? 0.68 : tod === 'sunset' ? 0.35 : 0;
-    setFacadeNight(this.facadeMat, night);
+    setFacadeTimeOfDay(this.facadeMat, tod);
     if (this.roadMat) {
       const wet = tod === 'monsoon';
       this.roadMat.color.set(wet ? '#7e868e' : '#c9c7c2');
@@ -662,25 +730,15 @@ export class CityScenery {
     const b = map.bounds;
     const w = Math.max(2600, b.x1 - b.x0 + 700);
     const d = Math.max(2400, b.z1 - b.z0 + 700);
-    const tex = dirtTexture().clone();
-    tex.repeat.set(Math.round(w / 13), Math.round(d / 13));
-    tex.needsUpdate = true;
-    this.ownedTex.push(tex);
-    const g = new THREE.Mesh(
-      new THREE.PlaneGeometry(w, d, 48, 48),
-      new THREE.MeshLambertMaterial({
-        color: '#d8c39a',
-        map: tex,
-        polygonOffset: true,
-        polygonOffsetFactor: 4,
-        polygonOffsetUnits: 4,
-      }),
-    );
-    g.rotation.x = -Math.PI / 2;
-    g.position.set((b.x0 + b.x1) / 2, -0.08, -(b.z0 + b.z1) / 2);
-    g.receiveShadow = true;
-    g.castShadow = false;
-    this.group.add(g);
+    const rx = Math.round(w / 13);
+    const ry = Math.round(d / 13);
+    const gGeo = new THREE.PlaneGeometry(w, d, 48, 48);
+    const uv = gGeo.getAttribute('uv');
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * rx, uv.getY(i) * ry);
+    gGeo.rotateX(-Math.PI / 2);
+    gGeo.translate((b.x0 + b.x1) / 2, -0.1, -(b.z0 + b.z1) / 2);
+    this.dirtParts.push(prepBatchGeo(gGeo, true, '#d8c39a'));
+    gGeo.dispose();
   }
 
   private roads(map: CityMap): void {
@@ -912,7 +970,7 @@ export class CityScenery {
       const pts = slab.pts;
       const n = pts.length / 2;
       if (n < 3) continue;
-      const col = slab.kind === 1 ? PARK_TINT : WHITE;
+      const col = slab.kind === 1 ? PAVE_PARK_TINT : PAVE_TINT;
       const emit = (x0: number, z0: number, x1: number, z1: number, x2: number, z2: number, depth: number): void => {
         const cut = cuts.find((c) => Math.min(x0, x1, x2) < c.x + c.r && Math.max(x0, x1, x2) > c.x - c.r && Math.min(z0, z1, z2) < c.z + c.r && Math.max(z0, z1, z2) > c.z - c.r);
         if (cut) {
@@ -982,18 +1040,17 @@ export class CityScenery {
           [p00[0], y, -p00[1]], [p01[0], y, -p01[1]], [p11[0], y, -p11[1]], [p10[0], y, -p10[1]],
           [p00[0] * uvS, p00[1] * uvS, p01[0] * uvS, p01[1] * uvS, p11[0] * uvS, p11[1] * uvS, p10[0] * uvS, p10[1] * uvS],
           UP,
+          PAVE_TINT,
         );
         const nx = Math.cos(am), nz = Math.sin(am);
         kerb.quad([p00[0], 0, -p00[1]], [p01[0], 0, -p01[1]], [p01[0], y, -p01[1]], [p00[0], y, -p00[1]], [0, 0, 1, 0, 1, 1, 0, 1], [-nx, 0, nz]);
       }
     }
-    const pave = dirtTexture().clone();
-    pave.needsUpdate = true;
-    this.ownedTex.push(pave);
-    const tm = new THREE.Mesh(top.build(), new THREE.MeshLambertMaterial({ map: pave, color: '#e4dfd5', vertexColors: true }));
-    tm.receiveShadow = true;
-    tm.castShadow = false;
-    this.group.add(tm);
+    if (!top.empty) {
+      const topGeo = top.build();
+      this.dirtParts.push(prepBatchGeo(topGeo, true));
+      topGeo.dispose();
+    }
     if (!kerb.empty) {
       const kg = kerb.build();
       this.kerbParts.push(prepBatchGeo(kg, true, '#ffffff'));
@@ -1270,33 +1327,280 @@ export class CityScenery {
   }
 
   private buildings(map: CityMap): void {
-    const awningPalette = ['#1e6fb8', '#2e7d32', '#c62828', '#f9a825', '#6a1b9a', '#00838f'].map((c) => new THREE.Color(c));
+    const awningPalette = ['#1e6fb8', '#2e7d32', '#c62828', '#d97706', '#6a1b9a', '#00838f', '#8d4925'].map((c) => new THREE.Color(c));
     const clothPalette = ['#e53935', '#1e88e5', '#fdd835', '#43a047', '#ffffff', '#8e24aa', '#fb8c00', '#00acc1', '#f06292'].map((c) => new THREE.Color(c));
+    const roofTileColors = ['#965138', '#844834', '#646a70', '#7c4c3a'].map((c) => new THREE.Color(c));
+    const unitBox = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
 
+    // Rooftop props
     const tankGeo = prepBatchGeo(new THREE.CylinderGeometry(0.6, 0.6, 1.3, 10).translate(0, 0.65, 0), false, '#ffffff');
-    const roomGeo = prepBatchGeo(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), false, '#cfcac0');
-    const awningRaw = new THREE.BoxGeometry(1, 1, 1);
-    awningRaw.rotateX(-0.25);
-    const awningGeo = prepBatchGeo(awningRaw, false, '#ffffff');
-    awningRaw.dispose();
+    const mumtyGeo = (() => {
+      const body = new THREE.BoxGeometry(1, 0.92, 1).translate(0, 0.46, 0);
+      paint(body, '#cfcac0');
+      const cap = new THREE.BoxGeometry(1.14, 0.1, 1.14).translate(0, 0.97, 0);
+      paint(cap, '#9c9589');
+      const door = new THREE.BoxGeometry(0.36, 0.72, 0.04).translate(0, 0.36, 0.51);
+      paint(door, '#36332f');
+      const m = mergeGeometries([body.toNonIndexed(), cap.toNonIndexed(), door.toNonIndexed()], false);
+      body.dispose();
+      cap.dispose();
+      door.dispose();
+      const res = m ? prepBatchGeo(m, false) : prepBatchGeo(unitBox, false, '#cfcac0');
+      m?.dispose();
+      return res;
+    })();
+    const dishGeo = (() => {
+      const pole = new THREE.CylinderGeometry(0.03, 0.03, 1.05, 4).translate(0, 0.525, 0);
+      paint(pole, '#6e7275');
+      const dish = new THREE.SphereGeometry(0.45, 8, 3, 0, Math.PI * 2, 0, Math.PI / 2.6);
+      dish.rotateX(-Math.PI / 2 - 0.5);
+      dish.translate(0, 1.1, 0);
+      paint(dish, '#ecebe6');
+      const m = mergeGeometries([pole.toNonIndexed(), dish.toNonIndexed()], false);
+      pole.dispose();
+      dish.dispose();
+      const res = m ? prepBatchGeo(m, false) : prepBatchGeo(unitBox, false, '#ecebe6');
+      m?.dispose();
+      return res;
+    })();
+    const acChillerGeo = (() => {
+      const body = new THREE.BoxGeometry(1.2, 0.78, 0.72).translate(0, 0.39, 0);
+      paint(body, '#d5d8dc');
+      const fan = new THREE.BoxGeometry(0.65, 0.08, 0.5).translate(0, 0.81, 0);
+      paint(fan, '#353b40');
+      const m = mergeGeometries([body.toNonIndexed(), fan.toNonIndexed()], false);
+      body.dispose();
+      fan.dispose();
+      const res = m ? prepBatchGeo(m, false) : prepBatchGeo(unitBox, false, '#d5d8dc');
+      m?.dispose();
+      return res;
+    })();
+    const mastGeo = (() => {
+      const pole = new THREE.CylinderGeometry(0.03, 0.05, 3.2, 4).translate(0, 1.6, 0);
+      paint(pole, '#7b8084');
+      const bar = new THREE.BoxGeometry(0.9, 0.04, 0.04).translate(0, 2.8, 0);
+      paint(bar, '#7b8084');
+      const m = mergeGeometries([pole.toNonIndexed(), bar.toNonIndexed()], false);
+      pole.dispose();
+      bar.dispose();
+      const res = m ? prepBatchGeo(m, false) : prepBatchGeo(unitBox, false, '#7b8084');
+      m?.dispose();
+      return res;
+    })();
 
-    const slab = new THREE.BoxGeometry(1, 0.14, 0.95).translate(0, 0, 0.475);
-    paint(slab, '#d8d2c4');
-    const parapet = new THREE.BoxGeometry(1, 0.9, 0.06).translate(0, 0.48, 0.92);
-    paint(parapet, '#b7a47c');
-    const rail = new THREE.BoxGeometry(1, 0.08, 0.1).translate(0, 0.94, 0.92);
-    paint(rail, '#3f4341');
-    const balconyMerged = mergeGeometries([slab.toNonIndexed(), parapet.toNonIndexed(), rail.toNonIndexed()], false);
-    slab.dispose();
-    parapet.dispose();
-    rail.dispose();
-    const balconyGeo = balconyMerged ? prepBatchGeo(balconyMerged, false) : prepBatchGeo(new THREE.BoxGeometry(1, 0.2, 0.95).translate(0, 0, 0.475), false, '#d8d2c4');
-    balconyMerged?.dispose();
+    // Pitched gable roof unit prism (width 1 along X, height 1 along Y, length 1 along Z)
+    const gableRoofGeo = (() => {
+      const t = new Tris();
+      const hw = 0.5, hl = 0.5;
+      t.quad([-hw, 0, -hl], [-hw, 0, hl], [0, 1, hl], [0, 1, -hl], [0, 0, 1, 0, 1, 1, 0, 1], [-1, 1, 0]);
+      t.quad([hw, 0, hl], [hw, 0, -hl], [0, 1, -hl], [0, 1, hl], [0, 0, 1, 0, 1, 1, 0, 1], [1, 1, 0]);
+      t.tri([-hw, 0, hl], [hw, 0, hl], [0, 1, hl], [0, 0, 1, 0, 0.5, 1], [0, 0, 1]);
+      t.tri([hw, 0, -hl], [-hw, 0, -hl], [0, 1, -hl], [0, 0, 1, 0, 0.5, 1], [0, 0, -1]);
+      const raw = t.build();
+      const prepped = prepBatchGeo(raw, false, '#ffffff');
+      raw.dispose();
+      return prepped;
+    })();
+
+    // Properly downward-sloped awnings (hinge at wall z = 0, juts out +z = 1.08 m)
+    const buildAwningProto = (stripes?: readonly [string, string]): THREE.BufferGeometry => {
+      const D = 1.08;
+      const parts: THREE.BufferGeometry[] = [];
+      if (!stripes) {
+        const top = new THREE.BoxGeometry(1, 0.07, D).translate(0, 0, D * 0.5);
+        paint(top, '#ffffff');
+        const valance = new THREE.BoxGeometry(1, 0.2, 0.05).translate(0, -0.1, D - 0.025);
+        paint(valance, '#f2eee6');
+        top.rotateX(0.28);
+        valance.rotateX(0.28);
+        parts.push(top.toNonIndexed(), valance.toNonIndexed());
+        top.dispose();
+        valance.dispose();
+      } else {
+        const t = new Tris();
+        const cols = [new THREE.Color(stripes[0]), new THREE.Color(stripes[1])];
+        for (let k = 0; k < 5; k++) {
+          const x0 = -0.5 + k * 0.2;
+          const x1 = x0 + 0.2;
+          t.quad([x0, 0.02, 0], [x0, 0.02, D], [x1, 0.02, D], [x1, 0.02, 0], [0, 0, 0, 1, 1, 1, 1, 0], UP, cols[k % 2]);
+        }
+        t.quad([-0.5, -0.02, 0], [0.5, -0.02, 0], [0.5, -0.02, D], [-0.5, -0.02, D], [0, 0, 1, 0, 1, 1, 0, 1], [0, -1, 0], new THREE.Color('#2b2622'));
+        const topGeo = t.build();
+        topGeo.rotateX(0.28);
+        const valance = new THREE.BoxGeometry(1, 0.2, 0.05).translate(0, -0.1, D - 0.025);
+        paint(valance, stripes[1]);
+        valance.rotateX(0.28);
+        parts.push(topGeo.toNonIndexed(), valance.toNonIndexed());
+        topGeo.dispose();
+        valance.dispose();
+      }
+      const m = mergeGeometries(parts, false);
+      parts.forEach((g) => g.dispose());
+      const res = m ? prepBatchGeo(m, false) : prepBatchGeo(unitBox, false, '#ffffff');
+      m?.dispose();
+      return res;
+    };
+    const awningSolidGeo = buildAwningProto();
+    const awningRedStripedGeo = buildAwningProto(['#c62828', '#f5f2eb']);
+    const awningGreenStripedGeo = buildAwningProto(['#1b6b45', '#f5f2eb']);
+
+    // 3 distinct balcony prototypes: open iron rail, contrasting parapet, compact Juliet
+    const balconyIronGeo = (() => {
+      const parts: THREE.BufferGeometry[] = [];
+      const addP = (g: THREE.BufferGeometry, col: string) => {
+        paint(g, col);
+        parts.push(g.toNonIndexed());
+        g.dispose();
+      };
+      addP(new THREE.BoxGeometry(1, 0.14, 0.92).translate(0, 0, 0.46), '#dfd8c8');
+      addP(new THREE.BoxGeometry(1, 0.06, 0.06).translate(0, 0.94, 0.89), '#2b3033');
+      for (const px of [-0.45, 0, 0.45]) {
+        addP(new THREE.BoxGeometry(0.03, 0.88, 0.04).translate(px, 0.5, 0.89), '#2b3033');
+      }
+      const m = mergeGeometries(parts, false);
+      parts.forEach((g) => g.dispose());
+      const res = m ? prepBatchGeo(m, false) : prepBatchGeo(unitBox, false, '#dfd8c8');
+      m?.dispose();
+      return res;
+    })();
+    const balconySolidGeo = (() => {
+      const parts: THREE.BufferGeometry[] = [];
+      const addP = (g: THREE.BufferGeometry, col: string) => {
+        paint(g, col);
+        parts.push(g.toNonIndexed());
+        g.dispose();
+      };
+      addP(new THREE.BoxGeometry(1, 0.14, 0.95).translate(0, 0, 0.475), '#e4ddd0');
+      addP(new THREE.BoxGeometry(1, 0.86, 0.07).translate(0, 0.48, 0.915), '#c9b796');
+      addP(new THREE.BoxGeometry(1, 0.08, 0.11).translate(0, 0.94, 0.915), '#3e4240');
+      const m = mergeGeometries(parts, false);
+      parts.forEach((g) => g.dispose());
+      const res = m ? prepBatchGeo(m, false) : prepBatchGeo(unitBox, false, '#e4ddd0');
+      m?.dispose();
+      return res;
+    })();
+    const balconyJulietGeo = (() => {
+      const parts: THREE.BufferGeometry[] = [];
+      const addP = (g: THREE.BufferGeometry, col: string) => {
+        paint(g, col);
+        parts.push(g.toNonIndexed());
+        g.dispose();
+      };
+      addP(new THREE.BoxGeometry(1, 0.12, 0.52).translate(0, 0, 0.26), '#d8d2c6');
+      addP(new THREE.BoxGeometry(1, 0.05, 0.05).translate(0, 0.88, 0.49), '#2d3338');
+      for (const px of [-0.44, 0.44]) {
+        addP(new THREE.BoxGeometry(0.03, 0.82, 0.04).translate(px, 0.47, 0.49), '#2d3338');
+      }
+      const m = mergeGeometries(parts, false);
+      parts.forEach((g) => g.dispose());
+      const res = m ? prepBatchGeo(m, false) : prepBatchGeo(unitBox, false, '#d8d2c6');
+      m?.dispose();
+      return res;
+    })();
     const clothGeo = prepBatchGeo(new THREE.BoxGeometry(1, 1, 0.035).translate(0, -0.5, 0), false, '#ffffff');
+    const boxSolidGeo = prepBatchGeo(unitBox, false, '#ffffff');
 
+    // Precompute landmark zone anchors and fast link lookup for Saddar district zoning
+    const landmarkZones = map.landmarks.map((l) => ({
+      x: l.obb.x,
+      z: l.obb.z,
+      zone: HERITAGE_LM_KINDS.has(l.kind)
+        ? 'heritage'
+        : PLAZA_LM_KINDS.has(l.kind)
+          ? 'plaza'
+          : BAZAAR_LM_KINDS.has(l.kind)
+            ? 'bazaar'
+            : 'other',
+    }));
+    const linkBounds = map.links
+      .filter((l) => !l.turnaround)
+      .map((l) => {
+        const ex = l.sx + l.dx * l.len;
+        const ez = l.sz + l.dz * l.len;
+        return {
+          l,
+          x0: Math.min(l.sx, ex) - l.hw - 26,
+          x1: Math.max(l.sx, ex) + l.hw + 26,
+          z0: Math.min(l.sz, ez) - l.hw - 26,
+          z1: Math.max(l.sz, ez) + l.hw + 26,
+        };
+      });
+
+    const classifyBuilding = (b: CityMap['buildings'][number], rng: Rng): number => {
+      let nearestCls: 'arterial' | 'main' | 'side' | 'interior' = 'interior';
+      let bestD = Infinity;
+      for (let i = 0; i < linkBounds.length; i++) {
+        const lb = linkBounds[i];
+        if (b.x < lb.x0 || b.x > lb.x1 || b.z < lb.z0 || b.z > lb.z1) continue;
+        const l = lb.l;
+        const vx = b.x - l.sx, vz = b.z - l.sz;
+        const t = Math.max(0, Math.min(l.len, vx * l.dx + vz * l.dz));
+        const d = Math.hypot(b.x - (l.sx + l.dx * t), b.z - (l.sz + l.dz * t)) - l.hw;
+        if (d < bestD) {
+          bestD = d;
+          if (d < 22) nearestCls = l.cls;
+        }
+      }
+      let nearHeritage = false;
+      let nearPlaza = false;
+      let nearBazaar = false;
+      for (const lz of landmarkZones) {
+        const d2 = (b.x - lz.x) ** 2 + (b.z - lz.z) ** 2;
+        if (d2 < 135 * 135) {
+          if (lz.zone === 'heritage') nearHeritage = true;
+          else if (lz.zone === 'plaza') nearPlaza = true;
+          else if (lz.zone === 'bazaar') nearBazaar = true;
+        }
+      }
+      if (nearHeritage && b.storeys <= 5) {
+        return Number(rng.weighted({ 0: 5, 6: 3, 1: 2 }));
+      }
+      if ((nearestCls === 'arterial' || nearPlaza) && b.storeys >= 4) {
+        if (b.storeys >= 5) return Number(rng.weighted({ 2: 4, 3: 3, 7: 2, 1: 1 }));
+        return Number(rng.weighted({ 2: 4, 7: 3, 1: 2, 0: 1 }));
+      }
+      if (nearBazaar || (nearestCls === 'main' && b.storeys <= 4)) {
+        return Number(rng.weighted({ 1: 4, 5: 3.5, 0: 1.5, 4: 1 }));
+      }
+      return Number(rng.weighted({ 4: 4.5, 5: 3, 1: 2.5 }));
+    };
+
+    // Spatial deduplication for signs and vertical neons within 35 m cells
+    const usedSigns = new Map<string, Set<number>>();
+    const usedNeonsV = new Map<string, Set<number>>();
+    const pickUniqueIdx = (grid: Map<string, Set<number>>, x: number, z: number, count: number, rng: Rng): number => {
+      const gx = Math.floor(x / 35);
+      const gz = Math.floor(z / 35);
+      const blocked = new Set<number>();
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const s = grid.get(`${gx + dx},${gz + dz}`);
+          if (s) for (const idx of s) blocked.add(idx);
+        }
+      }
+      const start = rng.int(0, count - 1);
+      let chosen = start;
+      for (let k = 0; k < count; k++) {
+        const cand = (start + k) % count;
+        if (!blocked.has(cand)) {
+          chosen = cand;
+          break;
+        }
+      }
+      const key = `${gx},${gz}`;
+      let cur = grid.get(key);
+      if (!cur) grid.set(key, (cur = new Set()));
+      cur.add(chosen);
+      return chosen;
+    };
+
+    const nBldgs = map.buildings.length;
     const bldgMats: THREE.Matrix4[] = [];
     const bldgCols: THREE.Color[] = [];
     const bldgChunkKeys: string[] = [];
+    const attrGeom = new Float32Array(nBldgs * 4);
+    const attrStyle = new Float32Array(nBldgs * 4);
+    const attrTrim = new Float32Array(nBldgs * 3);
 
     const shadowMats: THREE.Matrix4[] = [];
     const shadowChunkKeys: string[] = [];
@@ -1305,37 +1609,115 @@ export class CityScenery {
       this.accumFor(x, z).clutterGeos.push(prepBatchGeo(proto, false, tint, mat));
     };
 
-    for (const b of map.buildings) {
+    for (let bi = 0; bi < nBldgs; bi++) {
+      const b = map.buildings[bi];
       const rng = new Rng(b.seed);
       const base = KERB_H;
       const ry = -b.heading;
       const s = Math.sin(b.heading), c = Math.cos(b.heading);
       const ck = this.chunkKeyFor(b.x, b.z);
 
+      const arch = classifyBuilding(b, rng) % CITY_ARCHETYPE_COUNT;
+      const spec = ARCHETYPE_STYLES[arch];
+      const wallCol = new THREE.Color(spec.walls[rng.int(0, spec.walls.length - 1)]).multiplyScalar(rng.range(0.93, 1.04));
+      const trimCol = new THREE.Color(spec.trims[rng.int(0, spec.trims.length - 1)]);
+      const storeysH = GROUND_FLOOR_H + (b.storeys - 1) * STOREY_H;
+
       bldgMats.push(place(b.x, base, -b.z, ry, b.hw * 2, b.h, b.hl * 2));
-      bldgCols.push(new THREE.Color(BUILDING_COLORS[rng.int(0, BUILDING_COLORS.length - 1)]).multiplyScalar(rng.range(0.92, 1.05)));
+      bldgCols.push(wallCol);
       bldgChunkKeys.push(ck);
 
-      shadowMats.push(place(b.x, base + 0.018, -b.z, ry, b.hw * 2 + 3.6, 1, b.hl * 2 + 3.6));
+      attrGeom[bi * 4] = b.hw * 2;
+      attrGeom[bi * 4 + 1] = b.h;
+      attrGeom[bi * 4 + 2] = b.hl * 2;
+      attrGeom[bi * 4 + 3] = storeysH;
+
+      attrStyle[bi * 4] = arch;
+      attrStyle[bi * 4 + 1] = (b.seed % 10000) / 100;
+      attrStyle[bi * 4 + 2] = spec.bayW;
+      attrStyle[bi * 4 + 3] = spec.uniformUpper ? 1 : 0;
+
+      attrTrim[bi * 3] = trimCol.r;
+      attrTrim[bi * 3 + 1] = trimCol.g;
+      attrTrim[bi * 3 + 2] = trimCol.b;
+
+      shadowMats.push(place(b.x, base + 0.028, -b.z, ry, b.hw * 2 + 4.4, 1, b.hl * 2 + 4.4));
       shadowChunkKeys.push(ck);
 
       const top = base + b.h;
-      if (rng.chance(0.7)) {
-        const n = rng.int(1, 3);
-        for (let i = 0; i < n; i++) {
-          const lf = rng.range(-b.hl + 1.2, b.hl - 1.2);
-          const lr = rng.range(-b.hw + 1.2, b.hw - 1.2);
-          const tx = b.x + lf * s + lr * c;
-          const tz = b.z + lf * c - lr * s;
-          pushClutterGeo(tx, tz, tankGeo, place(tx, top, -tz, ry, 1, rng.range(0.9, 1.2), 1), rng.chance(0.75) ? TANK_BLACK : TANK_BLUE);
+      const pitched = b.storeys <= 3 && (arch === 0 || arch === 1 || arch === 5 || arch === 6) && rng.chance(0.32);
+
+      // 3D Rooflines: pitched roofs, parapet coping rims, cornices, stepped penthouses
+      if (pitched) {
+        const rise = rng.range(1.6, 2.3);
+        const rot90 = b.hw > b.hl ? Math.PI / 2 : 0;
+        const rw = (b.hw > b.hl ? b.hl : b.hw) * 2 + 0.5;
+        const rl = (b.hw > b.hl ? b.hw : b.hl) * 2 + 0.5;
+        const rCol = roofTileColors[rng.int(0, roofTileColors.length - 1)];
+        pushClutterGeo(b.x, b.z, gableRoofGeo, place(b.x, top - 0.02, -b.z, ry + rot90, rw, rise, rl), rCol);
+      } else {
+        // Parapet coping cap slab (~72% of flat roofs)
+        const hasCoping = rng.chance(0.72);
+        if (hasCoping) {
+          pushClutterGeo(b.x, b.z, boxSolidGeo, place(b.x, top, -b.z, ry, b.hw * 2 + 0.14, 0.3, b.hl * 2 + 0.14), trimCol);
         }
-      }
-      if (rng.chance(0.5) && b.hw > 2.5 && b.hl > 2.5) {
-        const lf = rng.range(-b.hl + 2, b.hl - 2);
-        const lr = rng.range(-b.hw + 2, b.hw - 2);
-        const rx = b.x + lf * s + lr * c;
-        const rz = b.z + lf * c - lr * s;
-        pushClutterGeo(rx, rz, roomGeo, place(rx, top, -rz, ry, 2.6, 2.6, 2.6));
+        // Projecting cornice ledge at crown line on Heritage, Plaza, Classical blocks (skip if parapet cap sits right on crown)
+        if ((arch === 0 || arch === 2 || arch === 6) && top - (base + storeysH) > 0.55 && rng.chance(0.75)) {
+          pushClutterGeo(b.x, b.z, boxSolidGeo, place(b.x, base + storeysH + 0.14, -b.z, ry, b.hw * 2 + 0.36, 0.2, b.hl * 2 + 0.36), trimCol);
+        }
+        const roofY = top + (hasCoping ? 0.3 : 0);
+        // Stepped upper penthouse setback on wider 5–8 storey buildings
+        const hasPenthouse = b.storeys >= 5 && b.hw >= 5.5 && b.hl >= 7.5 && rng.chance(0.28);
+        if (hasPenthouse) {
+          const phH = rng.range(2.6, 3.5);
+          const phW = b.hw * rng.range(1.1, 1.35);
+          const phL = b.hl * rng.range(1.05, 1.3);
+          pushClutterGeo(b.x, b.z, boxSolidGeo, place(b.x, roofY, -b.z, ry, phW, phH, phL), wallCol);
+          pushClutterGeo(b.x, b.z, boxSolidGeo, place(b.x, roofY + phH, -b.z, ry, phW + 0.25, 0.22, phL + 0.25), trimCol);
+        } else {
+          // Rooftop clutter (tanks, varied mumty, satellite dishes, AC chillers, masts)
+          if (rng.chance(0.72)) {
+            const n = rng.int(1, 3);
+            for (let i = 0; i < n; i++) {
+              const lf = rng.range(-b.hl + 1.2, b.hl - 1.2);
+              const lr = rng.range(-b.hw + 1.2, b.hw - 1.2);
+              const tx = b.x + lf * s + lr * c;
+              const tz = b.z + lf * c - lr * s;
+              pushClutterGeo(tx, tz, tankGeo, place(tx, roofY, -tz, ry, 1, rng.range(0.9, 1.2), 1), rng.chance(0.72) ? TANK_BLACK : TANK_BLUE);
+            }
+          }
+          if (rng.chance(0.55) && b.hw > 2.5 && b.hl > 2.5) {
+            const lf = rng.range(-b.hl + 2, b.hl - 2);
+            const lr = rng.range(-b.hw + 2, b.hw - 2);
+            const rx = b.x + lf * s + lr * c;
+            const rz = b.z + lf * c - lr * s;
+            pushClutterGeo(rx, rz, mumtyGeo, place(rx, roofY, -rz, ry, rng.range(2.2, 3.1), rng.range(2.3, 2.9), rng.range(2.2, 3.2)));
+          }
+          if (rng.chance(0.45) && b.hw > 2.2 && b.hl > 2.2) {
+            const lf = rng.range(-b.hl + 1.5, b.hl - 1.5);
+            const lr = rng.range(-b.hw + 1.5, b.hw - 1.5);
+            const dx = b.x + lf * s + lr * c;
+            const dz = b.z + lf * c - lr * s;
+            pushClutterGeo(dx, dz, dishGeo, place(dx, roofY, -dz, rng.range(0, 6.28)));
+          }
+          if ((arch === 2 || arch === 3 || arch === 7) && rng.chance(0.65) && b.hw > 3 && b.hl > 3) {
+            const count = rng.int(1, 2);
+            for (let k = 0; k < count; k++) {
+              const lf = rng.range(-b.hl + 1.8, b.hl - 1.8);
+              const lr = rng.range(-b.hw + 1.8, b.hw - 1.8);
+              const ax = b.x + lf * s + lr * c;
+              const az = b.z + lf * c - lr * s;
+              pushClutterGeo(ax, az, acChillerGeo, place(ax, roofY, -az, ry));
+            }
+          }
+          if (rng.chance(0.24)) {
+            const lf = rng.range(-b.hl + 1.2, b.hl - 1.2);
+            const lr = rng.range(-b.hw + 1.2, b.hw - 1.2);
+            const mx = b.x + lf * s + lr * c;
+            const mz = b.z + lf * c - lr * s;
+            pushClutterGeo(mx, mz, mastGeo, place(mx, roofY, -mz, rng.range(0, 3.14)));
+          }
+        }
       }
 
       const faces: Array<[number, number, number, number, number]> = [
@@ -1348,60 +1730,127 @@ export class CityScenery {
         if (half < 2.5) continue;
         const fx = b.x + nx * dist, fz = b.z + nz * dist;
         if (map.isRoad(fx + nx * 0.5, fz + nz * 0.5)) continue;
-        if (!map.nearRoad(fx + nx * (SIDEWALK + 0.8), fz + nz * (SIDEWALK + 0.8), 1.5)) continue;
-        const w = Math.min(half * 1.7, rng.range(5, 10));
-        const off = rng.range(-(half - w / 2), half - w / 2) * 0.6;
-        const ax = fx + nx * 0.06 - nz * off, az = fz + nz * 0.06 + nx * off;
+        const isPrimary = map.nearRoad(fx + nx * (SIDEWALK + 0.8), fz + nz * (SIDEWALK + 0.8), 1.5);
+        let isSecondary = false;
+        if (!isPrimary && map.nearRoad(fx + nx * 1.2, fz + nz * 1.2, 12.0)) {
+          // Verify no adjacent building sits directly in front of this side face
+          const testX = fx + nx * 2.2, testZ = fz + nz * 2.2;
+          let occluded = false;
+          map.forEachSolidNear(testX, testZ, 3.0, (sol) => {
+            if (sol !== b && pointObbDistance(testX, testZ, sol) < 2.2) occluded = true;
+          });
+          if (!occluded) isSecondary = true;
+        }
+        if (!isPrimary && !isSecondary) continue;
+
         const fRy = localRy + ry;
-        const ak = this.accumFor(ax, az);
-        ak.signs[rng.int(0, SHOP_SIGN_COUNT - 1)].push(place(ax, base + 3.15, -az, fRy, w, w / 4.6 + 0.2, 1));
-        if (b.storeys >= 2 && half >= 4 && rng.chance(0.42)) {
-          const w2 = Math.min(half * 1.4, rng.range(3.6, 7.4));
-          const off2 = rng.range(-(half - w2 / 2), half - w2 / 2) * 0.5;
-          const ax2 = fx + nx * 0.09 - nz * off2, az2 = fz + nz * 0.09 + nx * off2;
-          this.accumFor(ax2, az2).signs[rng.int(0, SHOP_SIGN_COUNT - 1)].push(place(ax2, base + GROUND_FLOOR_H + 0.48, -az2, fRy, w2, w2 / 4.2 + 0.16, 1));
-        }
-        const blades = half > 7 ? 2 : 1;
-        for (let k = 0; k < blades; k++) {
-          if (!rng.chance(0.55)) continue;
-          const bo = rng.range(-(half - 1), half - 1);
-          const out = 0.75;
-          const vx = fx + nx * out - nz * bo, vz = fz + nz * out + nx * bo;
-          const vh = rng.range(2.6, 3.6);
-          this.accumFor(vx, vz).neonV[rng.int(0, NEON_V_COUNT - 1)].push(place(vx, base + GROUND_FLOOR_H + 0.4 + vh / 2, -vz, fRy + Math.PI / 2, 1.05, vh, 1));
-        }
-        if (b.storeys >= 3 && rng.chance(0.6)) {
-          const nw = Math.min(half * 1.6, rng.range(4.2, 6.8));
-          const no = rng.range(-(half - nw / 2), half - nw / 2) * 0.6;
-          const st = rng.int(1, Math.min(2, b.storeys - 2));
-          const hx = fx + nx * 0.12 - nz * no, hz = fz + nz * 0.12 + nx * no;
-          this.accumFor(hx, hz).neonH[rng.int(0, NEON_H_COUNT - 1)].push(place(hx, base + GROUND_FLOOR_H + st * STOREY_H - 0.15, -hz, fRy, nw, nw / 4, 1));
-        }
-        if (rng.chance(0.6)) {
-          pushClutterGeo(fx, fz, awningGeo, place(fx + nx * 0.7, base + 2.55, -(fz + nz * 0.7), fRy, half * 1.8, 0.1, 1.4), awningPalette[rng.int(0, awningPalette.length - 1)]);
-        }
-        if (rng.chance(0.55)) {
-          const gx = fx + nx * 1.8 - nz * off, gz = fz + nz * 1.8 + nx * off;
-          if (!map.isRoad(gx, gz) && !map.onIsland(gx, gz)) {
-            this.pushGlow(gx, gz, place(gx, KERB_H + 0.025, -gz, 0, 7.2, 1, 7.2));
+        const clearFront = !map.isRoad(fx + nx * 1.4, fz + nz * 1.4) && !map.onIsland(fx + nx * 1.4, fz + nz * 1.4);
+
+        if (isPrimary) {
+          // Ground-floor sign cleanly in fascia band (y = base + 3.60 m) above awnings
+          const w = Math.min(half * 1.45, rng.range(4.2, 8.2));
+          const off = rng.range(-(half - w / 2 - 0.4), half - w / 2 - 0.4) * 0.55;
+          const ax = fx + nx * 0.06 - nz * off, az = fz + nz * 0.06 + nx * off;
+          const signIdx = pickUniqueIdx(usedSigns, ax, az, SHOP_SIGN_COUNT, rng);
+          this.accumFor(ax, az).signs[signIdx].push(place(ax, base + 3.6, -az, fRy, w, Math.min(1.08, Math.max(0.84, w / 5.4)), 1));
+
+          if (b.storeys >= 2 && half >= 4.5 && rng.chance(0.4)) {
+            const w2 = Math.min(half * 1.35, rng.range(3.6, 6.8));
+            const off2 = rng.range(-(half - w2 / 2 - 0.4), half - w2 / 2 - 0.4) * 0.5;
+            const ax2 = fx + nx * 0.09 - nz * off2, az2 = fz + nz * 0.09 + nx * off2;
+            const signIdx2 = pickUniqueIdx(usedSigns, ax2, az2, SHOP_SIGN_COUNT, rng);
+            this.accumFor(ax2, az2).signs[signIdx2].push(place(ax2, base + GROUND_FLOOR_H + 0.42, -az2, fRy, w2, Math.min(1.02, w2 / 5.0), 1));
+          }
+
+          const blades = half > 7 ? 2 : 1;
+          for (let k = 0; k < blades; k++) {
+            if (!rng.chance(0.55)) continue;
+            const bo = rng.range(-(half - 1.1), half - 1.1);
+            const out = 0.78;
+            const vx = fx + nx * out - nz * bo, vz = fz + nz * out + nx * bo;
+            const vh = rng.range(2.6, 3.6);
+            const nvIdx = pickUniqueIdx(usedNeonsV, vx, vz, NEON_V_COUNT, rng);
+            this.accumFor(vx, vz).neonV[nvIdx].push(place(vx, base + GROUND_FLOOR_H + 0.4 + vh / 2, -vz, fRy + Math.PI / 2, 1.05, vh, 1));
+          }
+
+          if (b.storeys >= 3 && rng.chance(0.58)) {
+            const nw = Math.min(half * 1.5, rng.range(4.2, 6.6));
+            const no = rng.range(-(half - nw / 2 - 0.4), half - nw / 2 - 0.4) * 0.6;
+            const st = rng.int(1, Math.min(2, b.storeys - 2));
+            const hx = fx + nx * 0.12 - nz * no, hz = fz + nz * 0.12 + nx * no;
+            this.accumFor(hx, hz).neonH[rng.int(0, NEON_H_COUNT - 1)].push(place(hx, base + GROUND_FLOOR_H + st * STOREY_H - 0.15, -hz, fRy, nw, nw / 4, 1));
+          }
+
+          // Properly sloped awnings in bay segments (clear below fascia signs)
+          if (arch !== 3 && arch !== 6 && rng.chance(0.65) && clearFront) {
+            const awW = Math.min(half * 1.25, rng.range(3.2, 5.6));
+            const awOff = rng.range(-(half - awW * 0.5 - 0.4), half - awW * 0.5 - 0.4) * 0.55;
+            const awx = fx + nx * 0.04 - nz * awOff, awz = fz + nz * 0.04 + nx * awOff;
+            const striped = (arch === 1 || arch === 5) && rng.chance(0.45);
+            const proto = striped ? (rng.chance(0.55) ? awningRedStripedGeo : awningGreenStripedGeo) : awningSolidGeo;
+            const tint = striped ? undefined : awningPalette[rng.int(0, awningPalette.length - 1)];
+            pushClutterGeo(awx, awz, proto, place(awx, base + 2.66, -awz, fRy, awW, 1, 1), tint);
+          }
+
+          if (rng.chance(0.55)) {
+            const gx = fx + nx * 1.8 - nz * off, gz = fz + nz * 1.8 + nx * off;
+            if (!map.isRoad(gx, gz) && !map.onIsland(gx, gz)) {
+              this.pushGlow(gx, gz, place(gx, KERB_H + 0.025, -gz, 0, 7.2, 1, 7.2));
+            }
+          }
+
+          // Vertical brise-soleil concrete fins on Mid-Century Commercial Plazas
+          if (arch === 2 && b.storeys >= 4 && half >= 5 && rng.chance(0.7)) {
+            const finH = storeysH - GROUND_FLOOR_H - 0.3;
+            if (finH > 2) {
+              const finStep = 3.8;
+              for (let fo = -half + 1.8; fo <= half - 1.8; fo += finStep) {
+                const finX = fx + nx * 0.14 - nz * fo, finZ = fz + nz * 0.14 + nx * fo;
+                pushClutterGeo(finX, finZ, boxSolidGeo, place(finX, base + GROUND_FLOOR_H, -finZ, fRy, 0.18, finH, 0.28), trimCol);
+              }
+            }
+          }
+        } else {
+          // Secondary side/corner face near road: occasional corner blade neon or shop sign
+          if (rng.chance(0.32)) {
+            const bo = rng.range(-(half - 1.2), half - 1.2);
+            const vx = fx + nx * 0.78 - nz * bo, vz = fz + nz * 0.78 + nx * bo;
+            const vh = rng.range(2.6, 3.4);
+            const nvIdx = pickUniqueIdx(usedNeonsV, vx, vz, NEON_V_COUNT, rng);
+            this.accumFor(vx, vz).neonV[nvIdx].push(place(vx, base + GROUND_FLOOR_H + 0.4 + vh / 2, -vz, fRy + Math.PI / 2, 1.05, vh, 1));
+          }
+          if (map.nearRoad(fx + nx * 1.2, fz + nz * 1.2, 7.0) && rng.chance(0.4)) {
+            const w = Math.min(half * 1.3, rng.range(3.8, 6.8));
+            const off = rng.range(-(half - w / 2 - 0.4), half - w / 2 - 0.4) * 0.5;
+            const ax = fx + nx * 0.06 - nz * off, az = fz + nz * 0.06 + nx * off;
+            const signIdx = pickUniqueIdx(usedSigns, ax, az, SHOP_SIGN_COUNT, rng);
+            this.accumFor(ax, az).signs[signIdx].push(place(ax, base + 3.6, -az, fRy, w, Math.min(1.02, w / 5.2), 1));
           }
         }
-        if (b.storeys >= 2 && half >= 3.2 && rng.chance(0.62) && !map.isRoad(fx + nx * 1.4, fz + nz * 1.4) && !map.onIsland(fx + nx * 1.4, fz + nz * 1.4)) {
-          const bLen = Math.min(half * 1.72, rng.range(Math.max(3.4, half * 0.9), half * 1.68));
-          const bOff = rng.range(-(half - bLen * 0.5), half - bLen * 0.5) * 0.6;
+
+        // Balconies (skip Glass Towers; varied across 3 balcony styles)
+        const balcChance = isPrimary ? 0.68 : 0.48;
+        if (arch !== 3 && b.storeys >= 2 && half >= 3.2 && clearFront && rng.chance(balcChance)) {
+          const styleRoll = arch === 4 ? 2 : rng.int(0, 2);
+          const bProto = styleRoll === 0 ? balconyIronGeo : styleRoll === 1 ? balconySolidGeo : balconyJulietGeo;
+          const bLen = styleRoll === 2
+            ? Math.min(half * 1.1, rng.range(2.8, 4.4))
+            : Math.min(half * 1.65, rng.range(Math.max(3.4, half * 0.85), half * 1.58));
+          const bOff = rng.range(-(half - bLen * 0.5 - 0.5), half - bLen * 0.5 - 0.5) * 0.6;
           const bx = fx - nz * bOff, bz = fz + nx * bOff;
           for (let st = 0; st < b.storeys - 1; st++) {
             const by = base + GROUND_FLOOR_H + st * STOREY_H;
-            if (by + 1.1 >= top) break;
+            if (by + 1.1 >= base + storeysH) break;
             if (b.storeys > 3 && rng.chance(0.28)) continue;
-            pushClutterGeo(bx, bz, balconyGeo, place(bx, by, -bz, fRy, bLen, 1, 1));
+            pushClutterGeo(bx, bz, bProto, place(bx, by, -bz, fRy, bLen, 1, 1));
             if (rng.chance(0.55)) {
               const pieces = rng.int(2, 4);
               for (let k = 0; k < pieces; k++) {
                 const cOff = rng.range(-bLen * 0.42, bLen * 0.42);
-                const cx = bx + nx * 0.98 - nz * cOff;
-                const cz = bz + nz * 0.98 + nx * cOff;
-                pushClutterGeo(cx, cz, clothGeo, place(cx, by + 0.9, -cz, fRy, rng.range(0.36, 0.68), rng.range(0.45, 0.82), 1), clothPalette[rng.int(0, clothPalette.length - 1)]);
+                const railOut = styleRoll === 2 ? 0.52 : 0.94;
+                const cx = bx + nx * railOut - nz * cOff;
+                const cz = bz + nz * railOut + nx * cOff;
+                pushClutterGeo(cx, cz, clothGeo, place(cx, by + 0.88, -cz, fRy, rng.range(0.36, 0.68), rng.range(0.45, 0.82), 1), clothPalette[rng.int(0, clothPalette.length - 1)]);
               }
             }
           }
@@ -1410,20 +1859,35 @@ export class CityScenery {
     }
 
     tankGeo.dispose();
-    roomGeo.dispose();
-    awningGeo.dispose();
-    balconyGeo.dispose();
+    mumtyGeo.dispose();
+    dishGeo.dispose();
+    acChillerGeo.dispose();
+    mastGeo.dispose();
+    gableRoofGeo.dispose();
+    awningSolidGeo.dispose();
+    awningRedStripedGeo.dispose();
+    awningGreenStripedGeo.dispose();
+    balconyIronGeo.dispose();
+    balconySolidGeo.dispose();
+    balconyJulietGeo.dispose();
     clothGeo.dispose();
+    boxSolidGeo.dispose();
+    unitBox.dispose();
 
     const box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
-    this.facadeMat = makeFacadeMaterial(saddarFacadeAtlas());
+    box.setAttribute('aBldgGeom', new THREE.InstancedBufferAttribute(attrGeom, 4));
+    box.setAttribute('aBldgStyle', new THREE.InstancedBufferAttribute(attrStyle, 4));
+    box.setAttribute('aBldgTrim', new THREE.InstancedBufferAttribute(attrTrim, 3));
+
+    const { albedo, mask } = createCityFacadeAtlases(this.lowSpec);
+    this.facadeMat = makeCityFacadeMaterial(albedo, mask);
     this.ownedGeos.push(box);
     this.ownedMats.push(this.facadeMat);
 
     if (bldgMats.length > 0) {
       const bMesh = new THREE.InstancedMesh(box, this.facadeMat, bldgMats.length);
       bMesh.frustumCulled = false;
-      bMesh.castShadow = false;
+      bMesh.castShadow = this.castShadows;
       bMesh.receiveShadow = true;
       for (let i = 0; i < bldgMats.length; i++) {
         bMesh.setMatrixAt(i, bldgMats[i]);
@@ -1440,9 +1904,9 @@ export class CityScenery {
       const glowGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
       const shadowMat = new THREE.MeshBasicMaterial({
         color: '#1a120c',
-        alphaMap: contactShadowTexture(),
+        alphaMap: buildingContactShadowTexture(),
         transparent: true,
-        opacity: 0.5,
+        opacity: this.castShadows ? 0.34 : 0.48,
         depthWrite: false,
         polygonOffset: true,
         polygonOffsetFactor: -2,
@@ -1855,7 +2319,7 @@ export class CityScenery {
     const uvS = 1 / 4;
     for (const y of map.yards) {
       const s = Math.sin(y.heading), c = Math.cos(y.heading);
-      const pt = (lf: number, lr: number): V3 => [y.x + lf * s + lr * c, KERB_H + 0.012, -(y.z + lf * c - lr * s)];
+      const pt = (lf: number, lr: number): V3 => [y.x + lf * s + lr * c, KERB_H + 0.026, -(y.z + lf * c - lr * s)];
       q.quad(
         pt(-y.hl, -y.hw),
         pt(-y.hl, y.hw),
@@ -1912,7 +2376,7 @@ export class CityScenery {
       const s = Math.sin(r.heading), c = Math.cos(r.heading);
       const pt = (f: number, l: number, up: boolean): V3 => {
         const x = r.x + f * s + l * c, z = r.z + f * c - l * s;
-        return [x, base + (up ? (r.h * (f + r.hl)) / (2 * r.hl) : 0) + 0.005, -z];
+        return [x, base + (up ? (r.h * (f + r.hl)) / (2 * r.hl) : 0) + 0.018, -z];
       };
       const fwd: V3 = [s, 0, -c];
       const right: V3 = [c, 0, s];
@@ -1956,8 +2420,8 @@ export class CityScenery {
       }
     }
 
-    // 2. Merged dirt/gravel (garden gravel walks + construction yards + ramp tops)
-    const allDirt = [...this.gardenGravelGeos, ...this.dirtParts];
+    // 2. Merged dirt/gravel (ground, pavements, garden gravel walks, construction yards, ramp tops)
+    const allDirt = [...this.dirtParts, ...this.gardenGravelGeos];
     this.gardenGravelGeos = [];
     this.dirtParts = [];
     if (allDirt.length > 0) {
@@ -1967,9 +2431,6 @@ export class CityScenery {
         const mat = new THREE.MeshLambertMaterial({
           map: dirtTexture(),
           vertexColors: true,
-          polygonOffset: true,
-          polygonOffsetFactor: -1,
-          polygonOffsetUnits: -1,
         });
         const m = new THREE.Mesh(merged, mat);
         m.receiveShadow = true;
@@ -2070,7 +2531,7 @@ export class CityScenery {
         }
 
         // Wrapping architectural bay/stone/lawn texture -> bake repeat/offset into UVs & deduplicate material
-        const emHex = isLambert && (emMap || mat.emissive.getHex() !== 0) ? mat.emissive.getHexString() : '000000';
+        const emHex = isLambert && (emMap || mat.emissive.getHex() !== 0) ? `#${mat.emissive.getHexString()}` : '#000000';
         const sharedMat = this.repeatingMaterial(mapTex, emMap, emHex);
         let g = prepBatchGeo(o.geometry, true, matCol, o.matrixWorld);
         const rx = mapTex.repeat.x;
@@ -2145,6 +2606,7 @@ export class CityScenery {
   private buildChunkBatchedMesh(
     entries: Array<{ key: string; geo: THREE.BufferGeometry }>,
     mat: THREE.Material,
+    castShadow = false,
   ): THREE.BatchedMesh | null {
     if (entries.length === 0) return null;
     let totalVerts = 0;
@@ -2153,7 +2615,7 @@ export class CityScenery {
     bm.sortObjects = false;
     bm.frustumCulled = false;
     bm.perObjectFrustumCulled = true;
-    bm.castShadow = false;
+    bm.castShadow = castShadow && this.castShadows;
     bm.receiveShadow = true;
 
     for (let i = 0; i < entries.length; i++) {
@@ -2224,8 +2686,7 @@ export class CityScenery {
 
     const signItems: BatchProtoEntry[] = [];
     const bannerItems: BatchProtoEntry[] = [];
-    const neonHItems: BatchProtoEntry[] = [];
-    const neonVItems: BatchProtoEntry[] = [];
+    const neonItems: BatchProtoEntry[] = [];
 
     for (const [key, ak] of this.chunkAccum) {
       if (ak.clutterGeos.length > 0) {
@@ -2264,17 +2725,17 @@ export class CityScenery {
         for (const mat of ak.banners[gi]) bannerItems.push({ chunkKey: key, geoIdx: gi, matrix: mat, color: WHITE });
       }
       for (let gi = 0; gi < ak.neonH.length; gi++) {
-        for (const mat of ak.neonH[gi]) neonHItems.push({ chunkKey: key, geoIdx: gi, matrix: mat, color: WHITE });
+        for (const mat of ak.neonH[gi]) neonItems.push({ chunkKey: key, geoIdx: gi, matrix: mat, color: WHITE });
       }
       for (let gi = 0; gi < ak.neonV.length; gi++) {
-        for (const mat of ak.neonV[gi]) neonVItems.push({ chunkKey: key, geoIdx: gi, matrix: mat, color: WHITE });
+        for (const mat of ak.neonV[gi]) neonItems.push({ chunkKey: key, geoIdx: NEON_H_COUNT + gi, matrix: mat, color: WHITE });
       }
     }
     this.chunkAccum.clear();
 
     const clutterMat = new THREE.MeshLambertMaterial({ vertexColors: true });
     this.ownedMats.push(clutterMat);
-    this.buildChunkBatchedMesh(clutterEntries, clutterMat);
+    this.buildChunkBatchedMesh(clutterEntries, clutterMat, true);
 
     const floodMat = new THREE.MeshLambertMaterial({
       vertexColors: true,
@@ -2310,9 +2771,11 @@ export class CityScenery {
     // 2. Signage & neon BatchedMeshes (prototype geometry sharing across Saddar)
     const signGeos = Array.from({ length: SHOP_SIGN_COUNT }, (_, i) => atlasQuadGeo(shopSignAtlasUv(i)));
     const bannerGeos = Array.from({ length: BANNER_COUNT }, (_, i) => doubleSidedAtlasQuadGeo(streetBannerAtlasUv(i)));
-    const neonHGeos = Array.from({ length: NEON_H_COUNT }, (_, i) => atlasQuadGeo(neonHAtlasUv(i)));
-    const neonVGeos = Array.from({ length: NEON_V_COUNT }, (_, i) => doubleSidedAtlasQuadGeo(neonVAtlasUv(i)));
-    this.ownedGeos.push(...signGeos, ...bannerGeos, ...neonHGeos, ...neonVGeos);
+    const neonGeos = [
+      ...Array.from({ length: NEON_H_COUNT }, (_, i) => atlasQuadGeo(neonHAtlasUv(i))),
+      ...Array.from({ length: NEON_V_COUNT }, (_, i) => doubleSidedAtlasQuadGeo(neonVAtlasUv(i))),
+    ];
+    this.ownedGeos.push(...signGeos, ...bannerGeos, ...neonGeos);
 
     this.shopSignMat = new THREE.MeshLambertMaterial({
       map: shopSignAtlas(),
@@ -2326,17 +2789,18 @@ export class CityScenery {
       emissive: new THREE.Color('#fff4db'),
       emissiveIntensity: 0,
     });
-    const neonMat = (map: THREE.Texture, mask: THREE.Texture) =>
-      new THREE.MeshLambertMaterial({ map, emissiveMap: mask, emissive: new THREE.Color('#ffffff'), emissiveIntensity: 0.45 });
-    const neonHMat = neonMat(neonHAtlas(), neonHAtlas(true));
-    const neonVMat = neonMat(neonVAtlas(), neonVAtlas(true));
-    this.neonMats.push(neonHMat, neonVMat);
-    this.ownedMats.push(this.shopSignMat, this.bannerMat, neonHMat, neonVMat);
+    const combinedNeonMat = new THREE.MeshLambertMaterial({
+      map: neonAtlas(),
+      emissiveMap: neonAtlas(true),
+      emissive: new THREE.Color('#ffffff'),
+      emissiveIntensity: 0.45,
+    });
+    this.neonMats.push(combinedNeonMat);
+    this.ownedMats.push(this.shopSignMat, this.bannerMat, combinedNeonMat);
 
     this.buildProtoBatchedMesh(signGeos, this.shopSignMat, signItems);
     this.buildProtoBatchedMesh(bannerGeos, this.bannerMat, bannerItems);
-    this.buildProtoBatchedMesh(neonHGeos, neonHMat, neonHItems);
-    this.buildProtoBatchedMesh(neonVGeos, neonVMat, neonVItems);
+    this.buildProtoBatchedMesh(neonGeos, combinedNeonMat, neonItems);
 
     // 3. Single streetlamp bulb InstancedMesh & single night glow InstancedMesh
     if (this.bulbMats.length > 0) {

@@ -5,15 +5,16 @@ export interface CheckpointDef {
   z: number;
   label: string;
   bonus: number;
+  reward: number;
 }
 
 export const START_TIME = 105;
 
 export const CHECKPOINTS: readonly CheckpointDef[] = [
-  { z: 1100, label: 'LYARI EXPRESSWAY ON-RAMP', bonus: 35 },
-  { z: 2000, label: 'EXPRESSWAY · MAURIPUR EXIT', bonus: 20 },
-  { z: 2900, label: 'SHAHRAH-E-FAISAL', bonus: 34 },
-  { z: 3600, label: 'FTC FLYOVER', bonus: 26 },
+  { z: 1100, label: 'LYARI EXPRESSWAY ON-RAMP', bonus: 35, reward: 75 },
+  { z: 2000, label: 'EXPRESSWAY · MAURIPUR EXIT', bonus: 20, reward: 0 },
+  { z: 2900, label: 'SHAHRAH-E-FAISAL', bonus: 34, reward: 75 },
+  { z: 3600, label: 'FTC FLYOVER', bonus: 26, reward: 0 },
 ];
 
 export interface RunStats {
@@ -76,7 +77,7 @@ export class LevelManager {
     while (this.nextCheckpoint < CHECKPOINTS.length && playerZ >= CHECKPOINTS[this.nextCheckpoint].z) {
       const cp = CHECKPOINTS[this.nextCheckpoint++];
       this.timeLeft += cp.bonus;
-      events.push({ type: 'checkpoint', label: cp.label, bonus: cp.bonus });
+      events.push({ type: 'checkpoint', label: cp.label, bonus: cp.bonus, reward: cp.reward });
     }
 
     if (playerZ >= FINISH_Z) {

@@ -14,6 +14,8 @@ export { DT, TICK_RATE, trafficDamage };
 const RESTITUTION = 0.25;
 /** Hits closer together than this (ticks) don't stack damage. */
 const HIT_COOLDOWN = 36;
+/** Shared player collision invulnerability window (0.45s at 60 Hz). */
+const DAMAGE_IFRAME_TICKS = 27;
 /** Max fraction of the zone top speed you can hold while grinding the barrier long-term. */
 const BARRIER_RIDE_CAP = 0.45;
 /** Extra rolling drag on the dirt shoulder (m/s^2): caps you around 75% of zone speed. */
@@ -39,6 +41,10 @@ export class World {
   private onWater = false;
   private lastWallHitTick = -1e9;
   private lastScrapeTick = -1e9;
+  private lastHonkTick = -1e9;
+  private nearTick = new Map<number, number>();
+  private zoneBonusEarned = 0;
+  private lastZoneIndex = 0;
   private barrierRideTime = 0;
 
   /** @param startZ debug: start further along the route (default 0). */
@@ -50,9 +56,10 @@ export class World {
     const road = sampleRoad(startZ);
     // Start in the middle lane.
     this.player.reset(road.left + road.laneWidth * 1.5, startZ, 0, elevationAt(startZ));
-    this.traffic.reset(startZ);
+    this.traffic.reset(startZ, this.hazards);
     if (startZ > 0) {
       this.level.zoneIndex = road.zoneIndex;
+      this.lastZoneIndex = road.zoneIndex;
       this.level.skipTo(startZ);
     }
   }
@@ -97,11 +104,15 @@ export class World {
     return out;
   }
 
-  private damage(amount: number): void {
-    if (amount <= 0 || this.level.phase !== 'running') return;
+  private damage(amount: number, bypassIframe = false): number {
+    if (amount <= 0 || this.level.phase !== 'running') return 0;
+    if (!bypassIframe && this.tick - this.player.lastDamageTick < DAMAGE_IFRAME_TICKS) return 0;
     const scaled = amount * this.player.spec.damageRes;
+    if (scaled <= 0) return 0;
+    if (!bypassIframe) this.player.lastDamageTick = this.tick;
     this.player.integrity = Math.max(0, this.player.integrity - scaled);
     this.level.stats.damageTaken += scaled;
+    return scaled;
   }
 
   step(input: InputFrame): void {
@@ -128,13 +139,66 @@ export class World {
     p.settle(elevationAt(p.z), DT);
     this.constrainToRoad();
     this.pinnedHint();
-    if (running) this.hazardContacts(input);
+    if (running) {
+      if (p.driftEnded >= 0.7) this.rewardStunt('drift', `DRIFT ${p.driftEnded.toFixed(1)}s`, 15);
+      this.hazardContacts(input);
+    }
     this.traffic.update(DT, p, this.hazards, this.tick);
+    if (running && this.traffic.honked > 0 && this.tick - this.lastHonkTick > 90) {
+      this.lastHonkTick = this.tick;
+      this.events.push({ type: 'honk', cleared: this.traffic.honked });
+    }
     this.trafficCollisions();
+    if (running) this.checkNearMisses();
 
     const prevCp = this.level.nextCheckpoint;
     this.level.update(DT, p.z, Math.max(0, p.speed), p.integrity, this.events);
+    if (this.level.zoneIndex !== this.lastZoneIndex) {
+      this.lastZoneIndex = this.level.zoneIndex;
+      this.zoneBonusEarned = 0;
+    }
     if (this.level.nextCheckpoint > prevCp && running) p.integrity = Math.min(100, p.integrity + 15);
+  }
+
+  private rewardStunt(kind: 'near' | 'drift', label: string, points: number): void {
+    this.player.shaveBoostCooldown(0.25);
+    if (this.zoneBonusEarned < 6) {
+      this.level.timeLeft += 0.5;
+      this.zoneBonusEarned += 0.5;
+    }
+    this.events.push({ type: 'stunt', kind, label, points, mult: 1 });
+  }
+
+  private checkNearMisses(): void {
+    const p = this.player;
+    const v = Math.abs(p.speed);
+    if (v >= 14 && !p.airborne) {
+      const fx = Math.sin(p.heading), fz = Math.cos(p.heading);
+      const { vx: pvx, vz: pvz } = p.velocity();
+      const sp = p.spec;
+      for (const n of this.traffic.npcs) {
+        const dx = n.x - p.x, dz = n.z - p.z;
+        if (Math.abs(dx) > 9 || Math.abs(dz) > 9) continue;
+        const spec = NPC_SPECS[n.kind];
+        const nvx = n.latVel;
+        const nvz = n.dir * n.speed;
+        if (Math.hypot(pvx - nvx, pvz - nvz) < 3.5) continue;
+        const along = dx * fx + dz * fz;
+        const lat = Math.abs(dx * fz - dz * fx);
+        const cosRel = Math.cos(n.heading - p.heading);
+        const nAcross = spec.hw * Math.abs(cosRel) + spec.hl * Math.sqrt(Math.max(0, 1 - cosRel * cosRel));
+        const gap = lat - sp.halfWidth - nAcross;
+        if (Math.abs(along) > sp.halfLength + spec.hl || gap <= 0.05 || gap > 0.95) continue;
+        if (this.tick - n.lastHitTick < 120) continue;
+        if (this.tick - (this.nearTick.get(n.id) ?? -1e9) < 360) continue;
+        this.nearTick.set(n.id, this.tick);
+        const oncoming = n.dir < 0;
+        this.rewardStunt('near', oncoming ? 'ONCOMING NEAR MISS' : 'NEAR MISS', oncoming ? 15 : 10);
+      }
+    }
+    if (this.tick % 600 === 0) {
+      for (const [id, t] of this.nearTick) if (this.tick - t > 600) this.nearTick.delete(id);
+    }
   }
 
   // ---------------------------------------------------------------------
@@ -202,7 +266,7 @@ export class World {
         if (intoNorm <= 0.72 && preMag > 4) p.speed = Math.max(p.speed, preMag * (1 - intoNorm * 0.25));
       }
       p.scrapeWall(-side, 0);
-      if (fresh && into > 4.5 && this.tick - this.lastWallHitTick > HIT_COOLDOWN) {
+      if (fresh && into > 4.5 && this.tick - this.lastWallHitTick > HIT_COOLDOWN && this.tick - p.lastDamageTick >= DAMAGE_IFRAME_TICKS) {
         const dmg = (into - 4.5) * 1.4;
         this.damage(dmg);
         this.lastWallHitTick = this.tick;
@@ -218,7 +282,7 @@ export class World {
     } else {
       const cap = sampleRoad(p.z).topSpeed * BARRIER_RIDE_CAP;
       if (p.speed > cap) p.speed -= (p.speed - cap) * 0.08;
-      this.damage(4 * DT);
+      this.damage(4 * DT, true);
     }
     if (Math.abs(vz) > 3 && this.tick - this.lastScrapeTick > 6) {
       this.lastScrapeTick = this.tick;
@@ -322,7 +386,12 @@ export class World {
       p.scrapeWall(mtv.nx, mtv.nz);
     }
     const impact = -rel;
-    if (impact > 2 && this.tick - h.lastHitTick > HIT_COOLDOWN && this.tick - this.lastWallHitTick > HIT_COOLDOWN) {
+    if (
+      impact > 2 &&
+      this.tick - h.lastHitTick > HIT_COOLDOWN &&
+      this.tick - this.lastWallHitTick > HIT_COOLDOWN &&
+      this.tick - p.lastDamageTick >= DAMAGE_IFRAME_TICKS
+    ) {
       h.lastHitTick = this.tick;
       this.lastWallHitTick = this.tick;
       const dmg = Math.min(35, (impact - 2) * 2.3);
@@ -367,7 +436,7 @@ export class World {
       n.targetX = clamp(n.targetX + sideShove, road.left + spec.hw, road.right - spec.hw);
 
       const impact = -rel;
-      if (impact > 1.5 && this.tick - n.lastHitTick > HIT_COOLDOWN) {
+      if (impact > 1.5 && this.tick - n.lastHitTick > HIT_COOLDOWN && this.tick - p.lastDamageTick >= DAMAGE_IFRAME_TICKS) {
         n.lastHitTick = this.tick;
         const dmg = trafficDamage(impact, spec.damage);
         this.damage(dmg);

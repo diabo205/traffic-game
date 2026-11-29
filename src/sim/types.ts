@@ -20,6 +20,8 @@ export interface InputFrame {
   horn: boolean;
   /** momentary high-beam flash, held */
   dipper: boolean;
+  /** momentary dash trigger (e.g. touch GAS tap when autoGas is enabled) */
+  dash?: boolean;
 }
 
 export const EMPTY_INPUT: Readonly<InputFrame> = Object.freeze({
@@ -111,7 +113,7 @@ export type SimEvent =
   | { type: 'scrape'; intensity: number }
   /** stuck nose-first against a wall with the gas held (HUD hints to reverse) */
   | { type: 'pinned' }
-  | { type: 'checkpoint'; label: string; bonus: number }
+  | { type: 'checkpoint'; label: string; bonus: number; reward?: number }
   | { type: 'zone'; zoneIndex: number; name: string; banner: string }
   | { type: 'kerb'; severity: number }
   | { type: 'street'; name: string }

@@ -303,10 +303,6 @@ export const VEHICLE_SHOWCASE: Readonly<Record<PlayerVehicle, VehicleShowcaseMet
 export const MOVES = {
   /** drift: hold gas + brake together above this speed (m/s) */
   driftMinSpeed: 7,
-  /** extra push while boosting (m/s^2) and how far past top speed it can go */
-  boostAccel: 9.5,
-  boostTopSpeed: 1.28,
-  boostCooldown: 1.4,
   /** dash has its own, longer cooldown so tapping the gas never beats holding it */
   dashCooldown: 4,
   /** dash only fires below this fraction of top speed (a pick-me-up out of corners) */
@@ -405,6 +401,8 @@ export class PlayerCar {
   private groundVy = 0;
   /** ticks since the world last reported wall contact (counts down) */
   wallContact = 0;
+  /** last sim tick when collision damage was applied (shared i-frame gate) */
+  lastDamageTick = -1e9;
 
   horn = false;
   dipper = false;
@@ -497,6 +495,11 @@ export class PlayerCar {
     this.dashCooldown = Math.max(this.dashCooldown, seconds);
   }
 
+  /** Reduce remaining boost recharge cooldown (e.g. reward for Route stunts). */
+  shaveBoostCooldown(seconds: number): void {
+    this.boostCooldown = Math.max(0, this.boostCooldown - seconds);
+  }
+
   reset(x: number, z: number, heading = 0, y = 0): void {
     this.x = this.prevX = x;
     this.z = this.prevZ = z;
@@ -534,6 +537,7 @@ export class PlayerCar {
     this.prevThrottle = this.prevBrake = 0;
     this.groundVy = 0;
     this.wallContact = 0;
+    this.lastDamageTick = -1e9;
   }
 
   obb(): Obb {
@@ -731,10 +735,11 @@ export class PlayerCar {
       }
       if (brake < 0.2 || throttle < 0.5) this.launchCharge = 0;
     }
-    // Dash: a quick re-tap of the gas while rolling out of a corner (v > 5.5 m/s blocks straight-start tap cheese).
+    // Dash: a quick re-tap of the gas while rolling out of a corner (or dedicated touch dash under autoGas).
     if (throttle < 0.2 && this.prevThrottle >= 0.2) this.sinceRelease = 0;
     else this.sinceRelease += dt;
-    if (!air && throttle > 0.8 && this.prevThrottle <= 0.8 && this.sinceRelease < MOVES.dashWindow && v > 5.5 && v < vTop * MOVES.dashMaxSpeed && brake < 0.2 && this.dashCooldown <= 0 && this.boostCooldown <= 0) {
+    const doubleTap = throttle > 0.8 && this.prevThrottle <= 0.8 && this.sinceRelease < MOVES.dashWindow;
+    if (!air && (doubleTap || !!input.dash) && v > 5.5 && v < vTop * MOVES.dashMaxSpeed && brake < 0.2 && this.dashCooldown <= 0 && this.boostCooldown <= 0) {
       this.boost('dash', 0.6);
       this.dashCooldown = MOVES.dashCooldown;
     }

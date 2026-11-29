@@ -461,36 +461,115 @@ export function saddarFacadeAtlas(): THREE.Texture {
   });
 }
 
-const SHOPS: ReadonlyArray<{ en: string; ur: string; bg: string; fg: string }> = [
-  { en: 'AL-MADINA CLOTH HOUSE', ur: 'کپڑا', bg: '#1b5e20', fg: '#ffffff' },
-  { en: 'BISMILLAH MOBILE CENTRE', ur: 'موبائل', bg: '#0d47a1', fg: '#ffeb3b' },
-  { en: 'NEW KARACHI ELECTRONICS', ur: 'کراچی', bg: '#b71c1c', fg: '#ffffff' },
-  { en: 'SADDAR SWEETS & BAKERS', ur: 'مٹھائی', bg: '#ffeb3b', fg: '#b71c1c' },
-  { en: 'PAK MEDICAL STORE', ur: 'میڈیکل اسٹور', bg: '#ffffff', fg: '#1b5e20' },
-  { en: 'ROYAL TAILORS', ur: 'ٹیلرز', bg: '#4a148c', fg: '#ffffff' },
-  { en: 'STAR PHOTOSTAT', ur: 'فوٹو اسٹیٹ', bg: '#e65100', fg: '#ffffff' },
-  { en: 'SHOE PALACE', ur: 'جوتے', bg: '#263238', fg: '#ffc107' },
-  { en: 'ZAM ZAM TRAVELS', ur: 'ٹریولز', bg: '#006064', fg: '#ffffff' },
-  { en: 'AL-FAISAL HARDWARE', ur: 'ہارڈویئر', bg: '#f5f5f5', fg: '#0d47a1' },
+interface ShopSignSpec {
+  en: string;
+  ur: string;
+  bg: string;
+  fg: string;
+  accent?: string;
+  style?: 0 | 1 | 2 | 3 | 4;
+}
+
+const SHOPS: ReadonlyArray<ShopSignSpec> = [
+  { en: 'AL-MADINA CLOTH HOUSE', ur: 'المدینہ کلاتھ ہاؤس', bg: '#1b5e20', fg: '#ffffff', accent: '#ffd54f', style: 0 },
+  { en: 'BISMILLAH MOBILE CENTRE', ur: 'بسم اللہ موبائل سینٹر', bg: '#0d47a1', fg: '#ffeb3b', accent: '#38bdf8', style: 1 },
+  { en: 'NEW KARACHI ELECTRONICS', ur: 'نیو کراچی الیکٹرانکس', bg: '#b71c1c', fg: '#ffffff', accent: '#ffd54f', style: 3 },
+  { en: 'SADDAR SWEETS & BAKERS', ur: 'صدر سویٹس اینڈ بیکرز', bg: '#ffeb3b', fg: '#b71c1c', accent: '#880e4f', style: 3 },
+  { en: 'PAK MEDICAL STORE', ur: 'پاک میڈیکل اسٹور', bg: '#ffffff', fg: '#1b5e20', accent: '#c62828', style: 4 },
+  { en: 'ROYAL TAILORS & DRAPERS', ur: 'رائل ٹیلرز', bg: '#4a148c', fg: '#ffffff', accent: '#ffd54f', style: 2 },
+  { en: 'STAR PHOTOSTAT & PRESS', ur: 'اسٹار فوٹو اسٹیٹ', bg: '#e65100', fg: '#ffffff', accent: '#fff59d', style: 1 },
+  { en: 'SHOE PALACE', ur: 'شو پیلس', bg: '#263238', fg: '#ffc107', accent: '#eceff1', style: 2 },
+  { en: 'ZAM ZAM TRAVELS', ur: 'زم زم ٹریولز', bg: '#006064', fg: '#ffffff', accent: '#80deea', style: 1 },
+  { en: 'AL-FAISAL HARDWARE', ur: 'الفیصل ہارڈویئر', bg: '#f5f5f5', fg: '#0d47a1', accent: '#d84315', style: 4 },
+  { en: 'KARACHI BOOK DEPOT', ur: 'کراچی بک ڈپو', bg: '#1e3a5f', fg: '#fef3c7', accent: '#f59e0b', style: 0 },
+  { en: 'MEHRAN OPTICALS', ur: 'مہران آپٹیکلز', bg: '#f8fafc', fg: '#0f766e', accent: '#0284c7', style: 4 },
+  { en: 'SINDH ZARI & BANARSI', ur: 'سندھ زری ہاؤس', bg: '#880e4f', fg: '#fde047', accent: '#ffffff', style: 2 },
+  { en: 'CHAUDHRY CHAI & PARATHA', ur: 'چوہدری چائے پراٹھا', bg: '#9a3412', fg: '#fffbeb', accent: '#facc15', style: 3 },
+  { en: 'SULTAN WATCH CO.', ur: 'سلطان واچ کمپنی', bg: '#18181b', fg: '#facc15', accent: '#d4d4d8', style: 2 },
+  { en: 'DECCAN SPICES & DRY FRUIT', ur: 'دکن مصالحہ جات', bg: '#166534', fg: '#fef08a', accent: '#ef4444', style: 3 },
+  { en: 'NATIONAL STATIONERS', ur: 'نیشنل اسٹیشنرز', bg: '#1d4ed8', fg: '#ffffff', accent: '#fde047', style: 1 },
+  { en: 'CLASSIC BARBER SALON', ur: 'کلاسک ہیئر سیلون', bg: '#1e293b', fg: '#f8fafc', accent: '#e11d48', style: 4 },
+  { en: 'QUETTA BOLAN CAFE', ur: 'کوئٹہ بولان کیفے', bg: '#065f46', fg: '#ffffff', accent: '#fbbf24', style: 0 },
+  { en: 'TAJ MAHAL JEWELLERS', ur: 'تاج محل جیولرز', bg: '#3b0764', fg: '#fde047', accent: '#f9a8d4', style: 2 },
+  { en: 'DELUXE DRY CLEANERS', ur: 'ڈیلکس ڈرائی کلینرز', bg: '#0369a1', fg: '#ffffff', accent: '#bae6fd', style: 4 },
+  { en: 'HABIB RADIO & TV', ur: 'حبیب ریڈیو اینڈ ٹی وی', bg: '#b91c1c', fg: '#fef9c3', accent: '#1e293b', style: 1 },
+  { en: 'BOMBAY BIRYANI CENTRE', ur: 'بمبئی بریانی سینٹر', bg: '#d97706', fg: '#1f2937', accent: '#7f1d1d', style: 3 },
+  { en: 'AL-KARAM FABRICS', ur: 'الکرم فیبرکس', bg: '#312e81', fg: '#ffffff', accent: '#fbbf24', style: 0 },
+  { en: 'PREEDY AUTO SPARES', ur: 'پریڈی آٹو اسپیئرز', bg: '#374151', fg: '#fde047', accent: '#f97316', style: 1 },
+  { en: 'KHYBER PAAN PALACE', ur: 'خیبر پان پیلس', bg: '#14532d', fg: '#fef08a', accent: '#dc2626', style: 3 },
+  { en: 'ORIENT LEATHER WORKS', ur: 'اورینٹ لیدر ورکس', bg: '#451a03', fg: '#fef3c7', accent: '#d97706', style: 2 },
+  { en: 'LUCKY SPORTS & CYCLES', ur: 'لکی اسپورٹس', bg: '#0f766e', fg: '#ffffff', accent: '#fde047', style: 0 },
+  { en: 'CITY DENTAL CLINIC', ur: 'سٹی ڈینٹل کلینک', bg: '#ffffff', fg: '#0369a1', accent: '#16a34a', style: 4 },
+  { en: 'SHAHJAHAN PERFUMES', ur: 'شاہجہاں پرفیومز', bg: '#4c1d95', fg: '#fef08a', accent: '#f472b6', style: 2 },
 ];
 export const SHOP_SIGN_COUNT = SHOPS.length;
 
-function drawShopSign(ctx: CanvasRenderingContext2D, s: { en: string; ur: string; bg: string; fg: string }, x: number, y: number, w: number, h: number): void {
+function drawShopSign(ctx: CanvasRenderingContext2D, s: ShopSignSpec, x: number, y: number, w: number, h: number): void {
+  const st = s.style ?? 0;
+  const accent = s.accent ?? s.fg;
   ctx.save();
   ctx.translate(x, y);
   ctx.fillStyle = s.bg;
   ctx.fillRect(0, 0, w, h);
-  ctx.strokeStyle = s.fg;
-  ctx.lineWidth = 4;
-  ctx.strokeRect(6, 6, w - 12, h - 12);
-  ctx.fillStyle = s.fg;
+
+  if (st === 1) {
+    // Split header band + contrast Urdu lower strip
+    ctx.fillStyle = accent;
+    ctx.fillRect(0, h * 0.58, w, h * 0.42);
+    ctx.fillStyle = s.fg;
+    ctx.fillRect(0, 0, w, 5);
+  } else if (st === 2) {
+    // Luxury dark plaque with double gold frame and side bars
+    ctx.strokeStyle = s.fg;
+    ctx.lineWidth = 4;
+    ctx.strokeRect(6, 6, w - 12, h - 12);
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(13, 13, w - 26, h - 26);
+    ctx.fillStyle = s.fg;
+    ctx.fillRect(16, 16, 10, h - 32);
+    ctx.fillRect(w - 26, 16, 10, h - 32);
+  } else if (st === 3) {
+    // Retro painted bazaar fascia with diagonal corner stripes
+    ctx.fillStyle = accent;
+    ctx.fillRect(0, 0, 26, h);
+    ctx.fillRect(w - 26, 0, 26, h);
+    ctx.strokeStyle = s.fg;
+    ctx.lineWidth = 4;
+    ctx.strokeRect(30, 6, w - 60, h - 12);
+  } else if (st === 4) {
+    // Clean lightbox with left emblem badge
+    ctx.fillStyle = s.fg;
+    ctx.fillRect(0, 0, 74, h);
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    ctx.arc(37, h * 0.5, 22, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(33, h * 0.5 - 12, 8, 24);
+    ctx.fillRect(25, h * 0.5 - 4, 24, 8);
+    ctx.strokeStyle = s.fg;
+    ctx.lineWidth = 5;
+    ctx.strokeRect(3, 3, w - 6, h - 6);
+  } else {
+    ctx.strokeStyle = s.fg;
+    ctx.lineWidth = 4;
+    ctx.strokeRect(6, 6, w - 12, h - 12);
+  }
+
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = '900 44px system-ui, sans-serif';
-  ctx.fillText(s.en, w / 2, h * 0.34, w - 32);
-  ctx.font = '700 34px "Noto Nastaliq Urdu", "Noto Naskh Arabic", "Segoe UI", Tahoma, sans-serif';
+  const textX = st === 4 ? (w + 74) * 0.5 : w * 0.5;
+  const maxW = st === 4 ? w - 96 : st === 3 ? w - 76 : w - 34;
+
+  ctx.fillStyle = s.fg;
+  ctx.font = '900 40px system-ui, sans-serif';
+  ctx.fillText(s.en, textX, h * 0.33, maxW);
+
+  ctx.fillStyle = st === 1 ? '#111827' : s.fg;
+  ctx.font = '700 32px "Noto Nastaliq Urdu", "Noto Naskh Arabic", "Segoe UI", Tahoma, sans-serif';
   ctx.direction = 'rtl';
-  ctx.fillText(s.ur, w / 2, h * 0.73, w - 32);
+  ctx.fillText(s.ur, textX, h * 0.75, maxW);
   ctx.restore();
 }
 
@@ -504,13 +583,15 @@ export function shopSignTexture(i: number): THREE.Texture {
   });
 }
 
-/** 2x5 texture atlas of all 10 bilingual shop signs (1 draw call per chunk). */
+/** 4x8 texture atlas of all 30 bilingual shop signs (1 draw call per chunk). */
 export function shopSignAtlas(): THREE.Texture {
   return cached('shopAtlas', () => {
-    const [c, ctx] = canvas(1024, 640);
+    const [c, ctx] = canvas(2048, 1024);
+    ctx.fillStyle = '#111111';
+    ctx.fillRect(0, 0, 2048, 1024);
     SHOPS.forEach((s, i) => {
-      const col = i % 2;
-      const row = Math.floor(i / 2);
+      const col = i % 4;
+      const row = Math.floor(i / 4);
       drawShopSign(ctx, s, col * 512, row * 128, 512, 128);
     });
     return finish(c);
@@ -520,11 +601,11 @@ export function shopSignAtlas(): THREE.Texture {
 /** UV rect [u0, v0, u1, v1] inside shopSignAtlas() for variant i. */
 export function shopSignAtlasUv(i: number): readonly [number, number, number, number] {
   const k = ((i % SHOPS.length) + SHOPS.length) % SHOPS.length;
-  const col = k % 2;
-  const row = Math.floor(k / 2);
-  const epsU = 0.004;
-  const epsV = 0.004;
-  return [col * 0.5 + epsU, 1 - (row + 1) * 0.2 + epsV, (col + 1) * 0.5 - epsU, 1 - row * 0.2 - epsV];
+  const col = k % 4;
+  const row = Math.floor(k / 4);
+  const epsU = 0.0025;
+  const epsV = 0.003;
+  return [col * 0.25 + epsU, 1 - (row + 1) * 0.125 + epsV, (col + 1) * 0.25 - epsU, 1 - row * 0.125 - epsV];
 }
 
 const BANNERS: ReadonlyArray<{ lines: string[]; bg: string; fg: string }> = [
@@ -1813,6 +1894,14 @@ const NEON_H: ReadonlyArray<{ en: string; ur: string; col: string; col2: string 
   { en: 'JEWELLERS', ur: 'جیولرز', col: '#ffe14d', col2: '#ff3d7f' },
   { en: 'SWEETS & BAKERS', ur: 'مٹھائی', col: '#ff6b3d', col2: '#3dfff0' },
   { en: 'PHARMACY', ur: 'دواخانہ', col: '#3dff8c', col2: '#ffffff' },
+  { en: 'KARAHI POINT', ur: 'کڑاہی', col: '#ff5722', col2: '#ffd600' },
+  { en: 'CLOTH HOUSE', ur: 'کپڑا', col: '#38e1ff', col2: '#ff5ce1' },
+  { en: 'VIDEO GAMES', ur: 'گیم زون', col: '#a855f7', col2: '#22d3ee' },
+  { en: 'BOOK PALACE', ur: 'کتاب گھر', col: '#facc15', col2: '#4ade80' },
+  { en: 'KARACHI BAKERY', ur: 'بیکری', col: '#fb7185', col2: '#fde047' },
+  { en: 'OPTICALS 24/7', ur: 'عینک ساز', col: '#22d3ee', col2: '#ffffff' },
+  { en: 'SHOE CORNER', ur: 'جوتے', col: '#f43f5e', col2: '#38bdf8' },
+  { en: 'LASSI & JUICE', ur: 'لسی جوس', col: '#4ade80', col2: '#facc15' },
 ];
 const NEON_V: ReadonlyArray<{ lines: string[]; col: string }> = [
   { lines: ['صدر', 'کڑاہی', 'ہاؤس'], col: '#38e1ff' },
@@ -1823,6 +1912,14 @@ const NEON_V: ReadonlyArray<{ lines: string[]; col: string }> = [
   { lines: ['کلینک', '24/7'], col: '#3dff8c' },
   { lines: ['پان', 'شاپ'], col: '#ff3d3d' },
   { lines: ['CAFE'], col: '#38b6ff' },
+  { lines: ['بریانی', 'ہاؤس'], col: '#ffb02e' },
+  { lines: ['موبائل', 'مارکیٹ'], col: '#22d3ee' },
+  { lines: ['کپڑا', 'بازار'], col: '#f472b6' },
+  { lines: ['BOOKS'], col: '#facc15' },
+  { lines: ['مٹھائی', 'بیکرز'], col: '#fb7185' },
+  { lines: ['OPTIC'], col: '#4ade80' },
+  { lines: ['جیولری', 'سینٹر'], col: '#fde047' },
+  { lines: ['CHAI'], col: '#ff6b3d' },
 ];
 export const NEON_H_COUNT = NEON_H.length;
 export const NEON_V_COUNT = NEON_V.length;
@@ -1863,15 +1960,19 @@ function neonPanel(ctx: CanvasRenderingContext2D, w: number, h: number, col: str
   ctx.restore();
 }
 
-/** 2×4 atlas of horizontal bilingual neon boards (512×128 cells). */
-export function neonHAtlas(mask = false): THREE.Texture {
-  return cached(`neonH:${mask}`, () => {
-    const [c, ctx] = canvas(1024, 512);
+/**
+ * Combined neon signage atlas (2048x1024):
+ * - Top half (y 0..512): 4x4 grid of 16 horizontal bilingual boards (512x128)
+ * - Bottom half (y 512..1024): 16x1 strip of vertical blade signs (128x512)
+ */
+export function neonAtlas(mask = false): THREE.Texture {
+  return cached(`neonCombined:${mask}`, () => {
+    const [c, ctx] = canvas(2048, 1024);
     ctx.fillStyle = '#000';
-    ctx.fillRect(0, 0, 1024, 512);
+    ctx.fillRect(0, 0, 2048, 1024);
     NEON_H.forEach((s, i) => {
       ctx.save();
-      ctx.translate((i % 2) * 512, Math.floor(i / 2) * 128);
+      ctx.translate((i % 4) * 512, Math.floor(i / 4) * 128);
       neonPanel(ctx, 512, 128, s.col2, mask);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -1882,26 +1983,10 @@ export function neonHAtlas(mask = false): THREE.Texture {
       neonText(ctx, s.ur, 430, 62, s.col2, 130, mask);
       ctx.restore();
     });
-    return finish(c);
-  });
-}
-
-export function neonHAtlasUv(i: number): readonly [number, number, number, number] {
-  const k = ((i % NEON_H_COUNT) + NEON_H_COUNT) % NEON_H_COUNT;
-  const col = k % 2, row = Math.floor(k / 2);
-  return [col * 0.5 + 0.003, 1 - (row + 1) * 0.25 + 0.004, (col + 1) * 0.5 - 0.003, 1 - row * 0.25 - 0.004];
-}
-
-/** 8×1 atlas of tall blade neon signs (128×384 cells), Urdu lines stacked. */
-export function neonVAtlas(mask = false): THREE.Texture {
-  return cached(`neonV:${mask}`, () => {
-    const [c, ctx] = canvas(1024, 384);
-    ctx.fillStyle = '#000';
-    ctx.fillRect(0, 0, 1024, 384);
     NEON_V.forEach((s, i) => {
       ctx.save();
-      ctx.translate(i * 128, 0);
-      neonPanel(ctx, 128, 384, s.col, mask);
+      ctx.translate(i * 128, 512);
+      neonPanel(ctx, 128, 512, s.col, mask);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       const n = s.lines.length;
@@ -1909,13 +1994,13 @@ export function neonVAtlas(mask = false): THREE.Texture {
         const latin = /^[A-Z0-9/ ]+$/.test(t);
         if (latin) {
           // Latin words run letter by letter down the blade
-          ctx.font = '900 42px system-ui, sans-serif';
+          ctx.font = '900 44px system-ui, sans-serif';
           const letters = t.split('');
-          letters.forEach((ch, j) => neonText(ctx, ch, 64, 192 + (j - (letters.length - 1) / 2) * 52, s.col, 100, mask));
+          letters.forEach((ch, j) => neonText(ctx, ch, 64, 256 + (j - (letters.length - 1) / 2) * 60, s.col, 100, mask));
         } else {
-          ctx.font = `700 40px ${URDU_FONT}`;
+          ctx.font = `700 42px ${URDU_FONT}`;
           ctx.direction = 'rtl';
-          neonText(ctx, t, 64, 192 + (k - (n - 1) / 2) * 100, s.col, 104, mask);
+          neonText(ctx, t, 64, 256 + (k - (n - 1) / 2) * 118, s.col, 104, mask);
         }
       });
       ctx.restore();
@@ -1924,14 +2009,29 @@ export function neonVAtlas(mask = false): THREE.Texture {
   });
 }
 
-export function neonVAtlasUv(i: number): readonly [number, number, number, number] {
-  const k = ((i % NEON_V_COUNT) + NEON_V_COUNT) % NEON_V_COUNT;
-  return [k / 8 + 0.003, 0.004, (k + 1) / 8 - 0.003, 0.996];
+/** @deprecated Use neonAtlas(). Kept for backwards compatibility. */
+export function neonHAtlas(mask = false): THREE.Texture {
+  return neonAtlas(mask);
 }
 
-/** Soft rectangular contact shadow: opaque core fading out over the outer ~30% (alpha in red). */
-export function contactShadowTexture(): THREE.Texture {
-  return cached('contactShadow', () => {
+export function neonHAtlasUv(i: number): readonly [number, number, number, number] {
+  const k = ((i % NEON_H_COUNT) + NEON_H_COUNT) % NEON_H_COUNT;
+  const col = k % 4, row = Math.floor(k / 4);
+  return [col * 0.25 + 0.002, 1 - (row + 1) * 0.125 + 0.002, (col + 1) * 0.25 - 0.002, 1 - row * 0.125 - 0.002];
+}
+
+/** @deprecated Use neonAtlas(). Kept for backwards compatibility. */
+export function neonVAtlas(mask = false): THREE.Texture {
+  return neonAtlas(mask);
+}
+
+export function neonVAtlasUv(i: number): readonly [number, number, number, number] {
+  const k = ((i % NEON_V_COUNT) + NEON_V_COUNT) % NEON_V_COUNT;
+  return [k / 16 + 0.0015, 0.002, (k + 1) / 16 - 0.0015, 0.5 - 0.002];
+}
+
+function makeBoxShadowTexture(cacheKey: string, coreEnd: number, power: number): THREE.Texture {
+  return cached(cacheKey, () => {
     const S = 128;
     const [c, ctx] = canvas(S, S);
     const img = ctx.createImageData(S, S);
@@ -1939,8 +2039,8 @@ export function contactShadowTexture(): THREE.Texture {
       for (let x = 0; x < S; x++) {
         const dx = Math.abs((x + 0.5) / S - 0.5) * 2, dy = Math.abs((y + 0.5) / S - 0.5) * 2;
         const d = Math.max(dx, dy);
-        const a = 1 - smooth(0.62, 1.0, d);
-        const v = Math.round(255 * a * a);
+        const a = 1 - smooth(coreEnd, 1.0, d);
+        const v = Math.round(255 * Math.pow(a, power));
         const o = (y * S + x) * 4;
         img.data[o] = img.data[o + 1] = img.data[o + 2] = v;
         img.data[o + 3] = 255;
@@ -1951,6 +2051,16 @@ export function contactShadowTexture(): THREE.Texture {
     t.colorSpace = THREE.NoColorSpace;
     return t;
   });
+}
+
+/** Soft rectangular contact shadow: opaque core fading out over the outer ~30% (alpha in red). */
+export function contactShadowTexture(): THREE.Texture {
+  return makeBoxShadowTexture('contactShadow', 0.62, 2);
+}
+
+/** Soft skirt shadow for rectangular buildings: full core out to wall edge, fading smoothly across exterior apron. */
+export function buildingContactShadowTexture(): THREE.Texture {
+  return makeBoxShadowTexture('buildingContactShadow', 0.82, 1.3);
 }
 
 function smooth(a: number, b: number, x: number): number {

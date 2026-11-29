@@ -202,6 +202,13 @@ export class GarageStore {
     return newlyUnlocked;
   }
 
+  deductBank(delta: number): void {
+    const loss = Math.round(delta);
+    if (!Number.isFinite(loss) || loss <= 0) return;
+    this._bank = Math.max(0, this._bank - loss);
+    this.save();
+  }
+
   isVehicleUnlocked(v: PlayerVehicle): boolean {
     return this.unlocked.has(v) || this._bank >= VEHICLE_COST[v];
   }

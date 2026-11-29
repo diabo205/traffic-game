@@ -1,3 +1,4 @@
+import { ROADBLOCK_ROW_GAP } from './HazardManager';
 import type { HazardManager } from './HazardManager';
 import { approach, clamp } from './math';
 import type { PlayerCar } from './PlayerCar';
@@ -82,6 +83,8 @@ export interface Npc {
   variant: number;
   /** cooldown for horn/dipper reactions, seconds */
   reactCooldown: number;
+  /** remaining yield duration after horn/dipper, seconds */
+  yieldTime: number;
   /** last tick the player hit this NPC */
   lastHitTick: number;
   /** time spent blocked behind something, seconds */
@@ -103,6 +106,7 @@ const MAX_NPCS = 34;
 
 export class TrafficManager {
   readonly npcs: Npc[] = [];
+  honked = 0;
   private nextId = 1;
   private readonly rng: Rng;
 
@@ -110,12 +114,12 @@ export class TrafficManager {
     this.rng = new Rng(seed ^ 0x2545f491);
   }
 
-  reset(playerZ: number): void {
+  reset(playerZ: number, hazards?: HazardManager): void {
     this.npcs.length = 0;
     // Pre-populate the visible window so the road isn't empty at start.
     for (let z = playerZ + 30; z < playerZ + AHEAD_MAX; z += 8) {
       const zone = ZONES[zoneIndexAt(z)];
-      if (this.rng.chance(8 / zone.trafficSpacing)) this.trySpawn(z, 0);
+      if (this.rng.chance(8 / zone.trafficSpacing)) this.trySpawn(z, 0, false, hazards);
     }
   }
 
@@ -129,7 +133,12 @@ export class TrafficManager {
     return lo + (hi - lo) * n.temperament;
   }
 
-  private trySpawn(z: number, playerSpeed: number, forceBehind = false): Npc | null {
+  private trySpawn(z: number, playerSpeed: number, forceBehind = false, hazards?: HazardManager): Npc | null {
+    if (hazards) {
+      for (const rb of hazards.roadblocks) {
+        if (z >= rb.z - 45 && z <= rb.z + ROADBLOCK_ROW_GAP + 45) return null;
+      }
+    }
     const rng = this.rng;
     const zi = zoneIndexAt(z);
     const zone = ZONES[zi];
@@ -184,6 +193,7 @@ export class TrafficManager {
       brakeLights: false,
       variant: rng.int(0, 7),
       reactCooldown: 0,
+      yieldTime: 0,
       lastHitTick: -1e9,
       blockedTime: 0,
       stopZ: Infinity,
@@ -207,12 +217,19 @@ export class TrafficManager {
       if (Math.abs(o.x - x) < spec.hw + os.hw + 0.4) return false;
     }
     const pdz = (player.z - self.z) * self.dir;
-    if (pdz > -back - 2 && pdz < ahead + 2 && Math.abs(player.x - x) < spec.hw + 0.74 + 0.5) return false;
+    if (
+      pdz > -back - player.spec.halfLength &&
+      pdz < ahead + player.spec.halfLength &&
+      Math.abs(player.x - x) < spec.hw + player.spec.halfWidth + 0.5
+    ) {
+      return false;
+    }
     return true;
   }
 
   update(dt: number, player: PlayerCar, hazards: HazardManager, tick: number): void {
     const rng = this.rng;
+    this.honked = 0;
 
     // ---- Spawn / despawn -------------------------------------------------
     for (let i = this.npcs.length - 1; i >= 0; i--) {
@@ -225,9 +242,9 @@ export class TrafficManager {
     if (this.npcs.length < target) {
       // High-speed overtakers from behind on the expressway.
       if (zone.elevated && rng.chance(0.25) && player.speed > 12) {
-        this.trySpawn(player.z - 55, player.speed, true);
+        this.trySpawn(player.z - 55, player.speed, true, hazards);
       } else {
-        this.trySpawn(player.z + rng.range(AHEAD_MIN, AHEAD_MAX), player.speed);
+        this.trySpawn(player.z + rng.range(AHEAD_MIN, AHEAD_MAX), player.speed, false, hazards);
       }
     }
 
@@ -252,7 +269,7 @@ export class TrafficManager {
     // Player relation (only meaningful for same-direction traffic).
     const behindDist = (n.z - player.z) * n.dir; // >0: player is behind me
     const playerSignal = player.horn || player.dipper;
-    const playerBehindClose = n.dir > 0 && behindDist > 2 && behindDist < 32 && Math.abs(player.x - n.x) < 3;
+    const playerBehindClose = n.dir > 0 && behindDist > 2 && behindDist < 38 && Math.abs(player.x - n.x) < 3.6;
 
     switch (n.kind) {
       case 'bike': {
@@ -271,12 +288,14 @@ export class TrafficManager {
           break;
         }
         if (playerSignal && playerBehindClose && n.reactCooldown <= 0) {
-          // Swerve slightly away from the honking car.
+          // Light tier: swerve away from the signaling player.
           const away = player.x > n.x ? -1 : 1;
-          n.targetX = clamp(n.x + away * rng.range(1.0, 1.8), minX, maxX);
-          n.latSpeed = 3.2;
-          n.reactCooldown = 1.5;
-          n.thinkTimer = 1.5;
+          n.targetX = clamp(n.x + away * rng.range(1.2, 2.0), minX, maxX);
+          n.latSpeed = 3.6;
+          n.yieldTime = 2.0;
+          n.reactCooldown = 1.8;
+          n.thinkTimer = 1.8;
+          this.honked++;
         } else if (n.thinkTimer <= 0) {
           // Weave through traffic.
           const tx = clamp(n.x + rng.range(-2.4, 2.4), road.left + 0.3, maxX);
@@ -287,6 +306,17 @@ export class TrafficManager {
         break;
       }
       case 'minibus': {
+        if (playerSignal && playerBehindClose && n.reactCooldown <= 0 && n.state === 'cruise') {
+          // Heavy tier: shift toward the left slow lane if clear and flash hazards.
+          const lane = laneAt(road, n.x);
+          const kerb = Math.max(0, lane - 1);
+          const tx = laneCenter(road, kerb);
+          if (kerb !== lane && this.corridorClear(n, tx, 10, 18, player)) n.targetX = tx;
+          n.yieldTime = 2.6;
+          n.hazardLights = true;
+          n.reactCooldown = 3.5;
+          this.honked++;
+        }
         if (n.state === 'cruise') {
           n.stateTimer -= dt;
           if (n.stateTimer <= 0) {
@@ -302,11 +332,20 @@ export class TrafficManager {
             n.stateTimer = rng.range(7, 15);
           }
         }
-        if (n.state === 'cruise' && n.hazardLights && n.speed > 6) n.hazardLights = false;
+        if (n.state === 'cruise' && n.hazardLights && n.speed > 6 && n.yieldTime <= 0) n.hazardLights = false;
         break;
       }
       case 'rickshaw': {
-        if (n.state === 'dart') {
+        if (playerSignal && playerBehindClose && n.reactCooldown <= 0) {
+          // Light tier: swerve away and ease speed briefly.
+          const away = player.x > n.x ? -1 : 1;
+          n.targetX = clamp(n.x + away * rng.range(1.1, 1.8), minX, maxX);
+          n.latSpeed = 3.2;
+          n.yieldTime = 2.0;
+          n.reactCooldown = 1.8;
+          n.thinkTimer = 1.6;
+          this.honked++;
+        } else if (n.state === 'dart') {
           n.stateTimer -= dt;
           if (n.stateTimer <= 0) {
             n.state = 'cruise';
@@ -333,7 +372,15 @@ export class TrafficManager {
         break;
       }
       case 'cart': {
-        if (n.thinkTimer <= 0) {
+        if (player.horn && playerBehindClose && n.reactCooldown <= 0) {
+          // Slow tier: edge onto the left shoulder on horn.
+          n.targetX = clamp(road.left - road.shoulder * 0.25, minX, maxX);
+          n.latSpeed = 0.8;
+          n.yieldTime = 2.0;
+          n.reactCooldown = 3.5;
+          n.thinkTimer = 2.5;
+          this.honked++;
+        } else if (n.thinkTimer <= 0) {
           n.targetX = clamp(n.targetX + rng.range(-0.25, 0.25), road.left + 0.5, laneCenter(road, 1));
           n.thinkTimer = rng.range(2, 4);
         }
@@ -341,18 +388,32 @@ export class TrafficManager {
       }
       case 'car':
       case 'truck': {
-        // Karachi etiquette: flash the dipper and the car ahead moves over.
-        if (player.dipper && playerBehindClose && n.reactCooldown <= 0 && n.kind === 'car') {
-          n.reactCooldown = 3;
-          const lane = laneAt(road, n.x);
-          for (const d of [-1, 1]) {
-            const l = lane + d;
-            if (l < 0 || l >= road.lanes) continue;
-            const tx = laneCenter(road, l);
-            if (this.corridorClear(n, tx, 8, 14, player)) {
-              n.targetX = tx;
-              break;
+        // Unified weight-tier horn/dipper yield.
+        if (playerSignal && playerBehindClose && n.reactCooldown <= 0) {
+          if (n.kind === 'car') {
+            n.reactCooldown = 2.6;
+            n.yieldTime = 2.4;
+            const lane = laneAt(road, n.x);
+            const order = player.x >= n.x ? [-1, 1] : [1, -1];
+            for (const d of order) {
+              const l = lane + d;
+              if (l < 0 || l >= road.lanes) continue;
+              const tx = laneCenter(road, l);
+              if (this.corridorClear(n, tx, 8, 14, player)) {
+                n.targetX = tx;
+                break;
+              }
             }
+            this.honked++;
+          } else {
+            const lane = laneAt(road, n.x);
+            const kerb = Math.max(0, lane - 1);
+            const tx = laneCenter(road, kerb);
+            if (kerb !== lane && this.corridorClear(n, tx, 10, 18, player)) n.targetX = tx;
+            n.yieldTime = 2.6;
+            n.hazardLights = true;
+            n.reactCooldown = 3.5;
+            this.honked++;
           }
         }
         // Change lanes when stuck behind something slow.
@@ -387,8 +448,9 @@ export class TrafficManager {
       const hw = NPC_SPECS[n.kind].hw;
       const rb = hazards.roadblockAhead(n.z, 80);
       if (rb) {
-        const inGap = n.targetX - hw > rb.openMin && n.targetX + hw < rb.openMax;
-        if (!inGap) n.targetX = clamp(rb.openX, rb.openMin + hw, rb.openMax - hw);
+        const lo = rb.openMin + hw + 0.25;
+        const hi = rb.openMax - hw - 0.25;
+        if (n.targetX < lo || n.targetX > hi) n.targetX = lo <= hi ? clamp(n.targetX, lo, hi) : rb.openX;
         n.latSpeed = Math.max(n.latSpeed, 1.6);
       }
       const hl = NPC_SPECS[n.kind].hl;
@@ -418,6 +480,12 @@ export class TrafficManager {
 
     if (n.kind === 'minibus' && (n.state === 'stopping' || n.state === 'stopped')) desired = 0;
     if (n.kind === 'rickshaw' && n.state === 'dart') desired = Math.min(desired, 3);
+    if (n.yieldTime > 0) {
+      n.yieldTime = Math.max(0, n.yieldTime - dt);
+      desired = Math.min(desired, this.cruiseSpeed(n, zi) * 0.72);
+    } else if (n.kind === 'truck' || (n.kind === 'minibus' && n.state === 'cruise' && n.speed > 6)) {
+      n.hazardLights = false;
+    }
 
     // Car following: nearest obstacle ahead in my corridor.
     const look = 6 + n.speed * 1.8;
@@ -436,8 +504,12 @@ export class TrafficManager {
       }
     }
     const pdz = (player.z - n.z) * n.dir;
-    if (pdz > 0 && pdz < look + 2 && Math.abs(player.x - n.x) < spec.hw + 0.74 + 0.25) {
-      const g = pdz - spec.hl - 1.7;
+    if (
+      pdz > 0 &&
+      pdz < look + player.spec.halfLength + 0.3 &&
+      Math.abs(player.x - n.x) < spec.hw + player.spec.halfWidth + 0.25
+    ) {
+      const g = pdz - spec.hl - player.spec.halfLength;
       if (g < gap) {
         gap = g;
         leadSpeed = player.speed * Math.cos(player.travel) * n.dir;

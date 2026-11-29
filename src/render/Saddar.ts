@@ -344,8 +344,8 @@ export function buildSaddar(group: THREE.Group, buildings: SaddarBuilding[], low
     if (rng.chance(0.45)) dishMats.push(place(rx(), b.h, -rz(), rng.range(0, 6.28)));
   }
   const tankGeo = new THREE.CylinderGeometry(0.62, 0.62, 1.35, 10).translate(0, 0.675, 0);
-  instanced(group, tankGeo, new THREE.MeshLambertMaterial(), tankMats, tankCols, shadow);
-  instanced(group, new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), new THREE.MeshLambertMaterial({ color: '#cfc6b4' }), mumtyMats, undefined, shadow);
+  instanced(group, tankGeo, new THREE.MeshLambertMaterial(), tankMats, tankCols);
+  instanced(group, new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), new THREE.MeshLambertMaterial({ color: '#cfc6b4' }), mumtyMats);
   const dishGeo = (() => {
     const pole = new THREE.CylinderGeometry(0.03, 0.03, 1.1, 4).translate(0, 0.55, 0);
     paint(pole, '#777777');

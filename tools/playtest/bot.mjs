@@ -51,21 +51,22 @@ export function createRouteBot(road) {
     if (reverseTicks > 0) {
       reverseTicks--;
       const mid = (r.left + r.right) * 0.5;
-      const steer = p.x < mid ? 0.8 : -0.8;
+      const steer = reverseTicks <= 20 ? (p.x < mid ? -0.6 : 0.6) : 0;
       return { throttle: 0, brake: 1, steer, horn: false, dipper: false };
     }
 
     if (Math.abs(p.speed) < 1.2 && world.tick > 40) {
       stuckTicks++;
-      if (stuckTicks > 36) {
+      if (stuckTicks > 30) {
         stuckTicks = 0;
-        reverseTicks = 48;
+        reverseTicks = 55;
         return { throttle: 0, brake: 1, steer: 0, horn: true, dipper: false };
       }
     } else {
       stuckTicks = Math.max(0, stuckTicks - 2);
     }
 
+    const fwdSpeed = Math.max(0, p.speed);
     const speed = Math.max(4, p.speed);
     const lookahead = clamp(28 + speed * 1.6, 30, 80);
 
@@ -85,9 +86,11 @@ export function createRouteBot(road) {
     if (r.shoulder > 1.2 && rAhead.shoulder > 1.2) {
       candidates.push({ x: left - Math.min(r.shoulder, rAhead.shoulder) * 0.5, shoulder: true });
     }
+    const activeRoadblocks = [];
     if (world.hazards.roadblocks) {
       for (const rb of world.hazards.roadblocks) {
-        if (rb.z >= p.z - 4 && rb.z <= p.z + lookahead + 20) {
+        if (rb.z >= p.z - 2 && rb.z <= p.z + lookahead + 25) {
+          activeRoadblocks.push(rb);
           candidates.push({ x: rb.openX, shoulder: rb.openX < left });
         }
       }
@@ -127,6 +130,13 @@ export function createRouteBot(road) {
       if (targetX !== null) cost += Math.abs(c.x - targetX) * 1.1;
       cost += Math.abs(c.x - p.x) * 0.8;
 
+      // Align early with VIP roadblock gaps
+      for (const rb of activeRoadblocks) {
+        if (c.x < rb.openMin + myHw || c.x > rb.openMax - myHw) {
+          cost += 400 * Math.abs(c.x - rb.openX);
+        }
+      }
+
       // Hazard cost
       for (const h of hazards) {
         const dz = h.z - p.z;
@@ -137,7 +147,7 @@ export function createRouteBot(road) {
           const urgency = 1 / Math.max(4, dz + 2);
           const overlap = (clearLat - dx) / clearLat;
           cost += pen * overlap * (1 + urgency * 20);
-          if (h.solid && dz > 0) minTtc = Math.min(minTtc, dz / speed);
+          if (h.solid && dz > 0) minTtc = Math.min(minTtc, fwdSpeed > 1.5 ? dz / fwdSpeed : Infinity);
         }
       }
 
@@ -160,7 +170,8 @@ export function createRouteBot(road) {
           const prox = predDz <= nhl + 2.5 ? 3.0 : 1 / Math.max(0.25, ttc);
           cost += 190 * overlap * prox;
           if (dx < myHw + nhw + 0.15 && dz > 0) {
-            minTtc = Math.min(minTtc, dz / relSpeed);
+            const actualRel = n.dir === -1 ? fwdSpeed + npcSpeed : Math.max(0, fwdSpeed - npcSpeed);
+            minTtc = Math.min(minTtc, fwdSpeed > 1.5 && actualRel > 0.5 ? dz / actualRel : Infinity);
           }
         }
       }
@@ -174,7 +185,7 @@ export function createRouteBot(road) {
 
     targetX = best.x;
     const dx = targetX - p.x;
-    const aimZ = clamp(12 + speed * 0.42, 12, 28);
+    const aimZ = clamp(5 + fwdSpeed * 0.45, 5, 28);
     const wantHeading = clamp(Math.atan2(dx, aimZ), -0.5, 0.5);
     const steer = clamp(wrap(wantHeading - p.heading) * 2.9 - p.yawRate * 0.18, -1, 1);
 
@@ -187,15 +198,15 @@ export function createRouteBot(road) {
         const nhw = NPC_HALF_W[n.kind] ?? 0.9;
         if (Math.abs(n.x - p.x) < myHw + nhw + 0.3) {
           frontBlocked = true;
-          const rel = n.dir === -1 ? speed + 11 : Math.max(2, speed - 12);
-          frontTtc = Math.min(frontTtc, dz / rel);
+          const rel = n.dir === -1 ? fwdSpeed + 11 : Math.max(0, fwdSpeed - 12);
+          frontTtc = Math.min(frontTtc, fwdSpeed > 1.5 && rel > 0.5 ? dz / rel : Infinity);
         }
       }
     }
     for (const h of hazards) {
       if (h.solid && h.z > p.z && h.z - p.z < 26 && Math.abs(h.x - p.x) < myHw + h.hw + 0.35) {
         frontBlocked = true;
-        frontTtc = Math.min(frontTtc, (h.z - p.z) / speed);
+        frontTtc = Math.min(frontTtc, fwdSpeed > 1.5 ? (h.z - p.z) / fwdSpeed : Infinity);
       }
     }
 
@@ -203,13 +214,13 @@ export function createRouteBot(road) {
     let brake = 0;
     const horn = frontBlocked && frontTtc < 1.6;
 
-    if (frontBlocked && frontTtc < 0.95 && Math.abs(dx) > 0.8) {
+    if (frontBlocked && fwdSpeed > 3.5 && frontTtc < 0.95 && Math.abs(dx) > 0.8) {
       throttle = 0;
       brake = 0.8;
-    } else if (bestClearTtc < 1.0) {
+    } else if (fwdSpeed > 5.0 && bestClearTtc < 1.0) {
       throttle = 0.25;
       brake = 0.5;
-    } else if (Math.abs(steer) > 0.65 && speed > 22) {
+    } else if (Math.abs(steer) > 0.65 && fwdSpeed > 22) {
       throttle = 0.7;
     }
 
@@ -359,9 +370,12 @@ export function createCityBot() {
       const sdz = sb.z - p.z;
       const along = sdx * fx + sdz * fz;
       const lat = sdx * rx + sdz * rz;
-      if (along > 0.2 && along < 11 && Math.abs(lat) < sb.hw + 2.0) {
+      const cosR = Math.cos(sb.heading - p.heading);
+      const sinR = Math.sin(sb.heading - p.heading);
+      const sbLat = sb.hw * Math.abs(cosR) + sb.hl * Math.abs(sinR);
+      if (along > 0.2 && along < 9 && Math.abs(lat) < sbLat + 1.2) {
         solidDanger = true;
-        avoidSteer += (lat >= 0 ? -1 : 1) * (1 - along / 11) * 1.1;
+        avoidSteer += (lat >= 0 ? -1 : 1) * (1 - along / 9) * 1.1;
       }
     });
 
@@ -369,7 +383,7 @@ export function createCityBot() {
     const steer = clamp(err * 2.5 - p.yawRate * 0.16 + avoidSteer, -1, 1);
 
     // Speed control for sharp corners, buildings, traffic, and approaching pickup/drop-off
-    let throttle = p.speed < 16.5 ? 1 : 0.25;
+    let throttle = p.speed < 22.5 ? 1 : 0.25;
     let brake = 0;
     const absErr = Math.abs(err);
     if (stopDist > 0 && stopDist < 14 && p.speed > 8) {
@@ -384,8 +398,8 @@ export function createCityBot() {
     } else if (absErr > 0.85 && p.speed > 8) {
       throttle = 0;
       brake = 0.6;
-    } else if (absErr > 0.35 && p.speed > 11.5) {
-      throttle = 0.15;
+    } else if (absErr > 0.45 && p.speed > 14.5) {
+      throttle = 0.45;
     }
 
     return { throttle, brake, steer, horn: npcAhead, dipper: false };
