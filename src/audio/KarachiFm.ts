@@ -1,60 +1,176 @@
-import { RADIO_STATIONS, RADIO_STATION_ORDER } from './engineDspMath';
-import type { RadioStationId } from './engineDspMath';
+import {
+  createPresetStationMap,
+  DEFAULT_RADIO_STATION,
+  RADIO_STATION_ORDER,
+  reportRadioBrowserClick,
+} from './radioBrowserApi';
+import type {
+  RadioApiStatus,
+  RadioStationId,
+  RadioStreamStatus,
+  ResolvedRadioStation,
+} from './radioBrowserApi';
+
+interface StreamAttempt {
+  readonly url: string;
+  readonly mode: 'cors' | 'direct';
+}
+
+export interface KarachiFmOptions {
+  readonly onStateChange?: () => void;
+  readonly initialResolved?: Record<RadioStationId, ResolvedRadioStation>;
+  readonly initialApiStatus?: RadioApiStatus;
+  readonly initialMirror?: string | null;
+  readonly initialLiveCount?: number;
+  readonly initialMuted?: boolean;
+}
+
+const TUNE_TIMEOUT_MS = 7000;
+const BUS_GAIN_NORMAL = 0.48;
+const BUS_GAIN_DUCKED = 0.16;
+const DIRECT_VOL_NORMAL = 0.40;
+const DIRECT_VOL_DUCKED = 0.14;
 
 /**
- * Multi-station procedural Karachi FM synthesizer with Web Audio lookahead scheduling:
- *   - `dhol`:    FM 101 · Dholak Keherwa + Sindhi Benjo melody + fever ghungroo
- *   - `lyari`:   FM 104 · Lyari Beats (808 kick/snare/hat + E Bhairavi coastal groove)
- *   - `clifton`: FM 98  · Clifton Night Cruise (warm synthwave arp + glassy bell + tabla)
- *   - `off`:     Silent
+ * Live Pakistani FM radio tuner backed by Radio Browser API streams and curated presets.
+ * Routes CORS-enabled streams through Web Audio (for horn ducking, lowpass tone shaping,
+ * and RMS metering) and automatically falls back to a direct HTMLAudioElement when needed.
  */
 export class KarachiFm {
-  private station: RadioStationId = 'dhol';
-  private nextStepTime = 0;
-  private step = 0;
+  private station: RadioStationId;
+  private resolved: Record<RadioStationId, ResolvedRadioStation>;
+  private apiStatus: RadioApiStatus;
+  private mirror: string | null;
+  private liveCount: number;
+  private streamStatus: RadioStreamStatus = 'off';
+  private activeStreamUrl = '';
+  private activeMode: 'cors' | 'direct' | null = null;
+  private tunedStation: RadioStationId | null = null;
+  private running = false;
+  private paused = false;
+  private muted = false;
   private lastDucked = false;
-  private lastActive = true;
+  private lastActive = false;
+  private disposed = false;
+
+  private tuneToken = 0;
+  private tuneTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly reportedUuids = new Set<string>();
+  private readonly onStateChange?: () => void;
 
   private readonly bus: GainNode;
   private readonly fmFilter: BiquadFilterNode;
+  private readonly corsAudio: HTMLAudioElement | null = null;
+  private readonly corsSource: MediaElementAudioSourceNode | null = null;
+  private directAudio: HTMLAudioElement | null = null;
 
   constructor(
     private readonly ctx: AudioContext,
     dest: AudioNode,
     private readonly sharedNoise: AudioBuffer,
-    initialStation: RadioStationId = 'dhol',
+    initialStation: RadioStationId = DEFAULT_RADIO_STATION,
+    opts: KarachiFmOptions = {},
   ) {
     this.station = initialStation;
+    this.onStateChange = opts.onStateChange;
+    this.resolved = opts.initialResolved ?? createPresetStationMap();
+    this.apiStatus = opts.initialApiStatus ?? 'idle';
+    this.mirror = opts.initialMirror ?? null;
+    this.liveCount = opts.initialLiveCount ?? 0;
+    this.muted = Boolean(opts.initialMuted);
+
     this.bus = ctx.createGain();
-    this.bus.gain.value = initialStation === 'off' ? 0 : 1.05;
+    this.bus.gain.value = 0;
 
     this.fmFilter = ctx.createBiquadFilter();
     this.fmFilter.type = 'lowpass';
-    this.fmFilter.frequency.value = 7200;
-    this.fmFilter.Q.value = 0.55;
+    this.fmFilter.frequency.value = 9500;
+    this.fmFilter.Q.value = 0.5;
 
     this.bus.connect(this.fmFilter).connect(dest);
+
+    if (typeof Audio !== 'undefined' && typeof ctx.createMediaElementSource === 'function') {
+      const el = new Audio();
+      el.crossOrigin = 'anonymous';
+      el.preload = 'none';
+      this.corsAudio = el;
+      this.corsSource = ctx.createMediaElementSource(el);
+      this.corsSource.connect(this.bus);
+    }
   }
 
   getStation(): RadioStationId {
     return this.station;
   }
 
+  getStationMeta(id: RadioStationId = this.station): ResolvedRadioStation {
+    return this.resolved[id] ?? this.resolved[DEFAULT_RADIO_STATION];
+  }
+
+  getStreamStatus(): RadioStreamStatus {
+    return this.station === 'off' ? 'off' : this.streamStatus;
+  }
+
+  getApiStatus(): RadioApiStatus {
+    return this.apiStatus;
+  }
+
+  getActiveStreamUrl(): string {
+    return this.station === 'off' ? '' : this.activeStreamUrl;
+  }
+
+  getLiveStationCount(): number {
+    return this.liveCount;
+  }
+
   isOn(): boolean {
     return this.station !== 'off';
   }
 
+  updateResolvedStations(
+    stations: Record<RadioStationId, ResolvedRadioStation>,
+    apiStatus: RadioApiStatus,
+    mirror: string | null,
+    liveCount: number,
+  ): void {
+    if (this.disposed) return;
+    this.resolved = stations;
+    this.apiStatus = apiStatus;
+    this.mirror = mirror;
+    this.liveCount = liveCount;
+
+    if (this.station !== 'off' && this.streamStatus === 'error' && this.running && !this.paused) {
+      this.tunedStation = null;
+      this.tuneCurrentStation();
+    } else {
+      this.notifyStateChange();
+    }
+  }
+
   setStation(id: RadioStationId, playStatic = false): void {
+    if (this.disposed) return;
     const changed = this.station !== id;
     this.station = id;
-    this.nextStepTime = 0;
-    this.step = 0;
-    const t = this.ctx.currentTime;
-    const active = id !== 'off';
-    this.lastActive = active;
-    this.bus.gain.setTargetAtTime(active ? (this.lastDucked ? 0.38 : 1.05) : 0, t, 0.02);
+
     if (changed && playStatic && this.ctx.state === 'running') {
       this.staticBurst();
+    }
+
+    if (id === 'off') {
+      this.stopPlayback('off');
+      this.syncGains(false, false);
+      this.notifyStateChange();
+      return;
+    }
+
+    if (changed || this.tunedStation !== id || this.streamStatus === 'error') {
+      this.tunedStation = null;
+      if (this.running && !this.paused) {
+        this.tuneCurrentStation();
+      } else {
+        this.streamStatus = 'tuning';
+        this.notifyStateChange();
+      }
     }
   }
 
@@ -65,15 +181,254 @@ export class KarachiFm {
     return next;
   }
 
-  private connectBus(node: AudioNode, pan = 0): void {
-    const p = Math.max(-1, Math.min(1, pan));
-    if (Math.abs(p) > 0.02 && typeof this.ctx.createStereoPanner === 'function') {
-      const panner = this.ctx.createStereoPanner();
-      panner.pan.value = p;
-      node.connect(panner).connect(this.bus);
-    } else {
-      node.connect(this.bus);
+  setPaused(paused: boolean): void {
+    if (this.disposed || this.paused === paused) return;
+    this.paused = paused;
+    if (paused) {
+      this.pauseActiveStreams();
+      this.syncGains(false, this.lastDucked);
+    } else if (this.running && this.station !== 'off') {
+      this.resumeOrTune();
     }
+  }
+
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+    if (this.directAudio) {
+      this.directAudio.muted = muted;
+    }
+  }
+
+  update(_dt: number, running: boolean, hornActive: boolean, _fever = 0): void {
+    if (this.disposed) return;
+    const wasRunning = this.running;
+    this.running = running;
+
+    const active = this.station !== 'off' && running && !this.paused;
+    this.syncGains(active, hornActive);
+
+    if (!active) {
+      if (wasRunning && !running) {
+        this.pauseActiveStreams();
+      }
+      return;
+    }
+
+    if (this.tunedStation !== this.station) {
+      this.tuneCurrentStation();
+    } else if (!wasRunning && running) {
+      this.resumeOrTune();
+    }
+  }
+
+  private notifyStateChange(): void {
+    this.onStateChange?.();
+  }
+
+  private syncGains(active: boolean, hornActive: boolean): void {
+    const now = this.ctx.currentTime;
+    if (hornActive !== this.lastDucked || active !== this.lastActive) {
+      this.lastDucked = hornActive;
+      this.lastActive = active;
+      const targetGain = active ? (hornActive ? BUS_GAIN_DUCKED : BUS_GAIN_NORMAL) : 0;
+      this.bus.gain.cancelScheduledValues(now);
+      this.bus.gain.setTargetAtTime(targetGain, now, active ? 0.06 : 0.01);
+    }
+    if (this.directAudio) {
+      this.directAudio.muted = this.muted;
+      this.directAudio.volume = active && this.activeMode === 'direct'
+        ? (hornActive ? DIRECT_VOL_DUCKED : DIRECT_VOL_NORMAL)
+        : 0;
+    }
+  }
+
+  private clearTuneTimer(): void {
+    if (this.tuneTimer !== null) {
+      clearTimeout(this.tuneTimer);
+      this.tuneTimer = null;
+    }
+  }
+
+  private stopElement(el: HTMLAudioElement | null): void {
+    if (!el) return;
+    el.onplaying = null;
+    el.onerror = null;
+    el.pause();
+    el.removeAttribute('src');
+    el.load();
+  }
+
+  private stopPlayback(nextStatus: RadioStreamStatus): void {
+    this.tuneToken++;
+    this.clearTuneTimer();
+    this.stopElement(this.corsAudio);
+    this.stopElement(this.directAudio);
+    this.activeMode = null;
+    this.activeStreamUrl = '';
+    this.tunedStation = null;
+    this.streamStatus = nextStatus;
+  }
+
+  private pauseActiveStreams(): void {
+    this.clearTuneTimer();
+    if (this.streamStatus === 'tuning') {
+      // Cancel in-flight tuning attempt so resume re-tunes cleanly.
+      this.tuneToken++;
+      this.stopElement(this.corsAudio);
+      this.stopElement(this.directAudio);
+      this.activeMode = null;
+      this.tunedStation = null;
+      return;
+    }
+    this.corsAudio?.pause();
+    this.directAudio?.pause();
+  }
+
+  private resumeOrTune(): void {
+    if (this.station === 'off' || this.paused || !this.running) return;
+    if (this.tunedStation !== this.station || this.streamStatus !== 'playing') {
+      this.tuneCurrentStation();
+      return;
+    }
+    const el = this.activeMode === 'direct' ? this.directAudio : this.corsAudio;
+    if (!el || !el.getAttribute('src')) {
+      this.tuneCurrentStation();
+      return;
+    }
+    if (el.paused) {
+      void el.play().catch((err: unknown) => {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        this.tunedStation = null;
+        this.tuneCurrentStation();
+      });
+    }
+  }
+
+  private ensureDirectAudio(): HTMLAudioElement | null {
+    if (this.directAudio) return this.directAudio;
+    if (typeof Audio === 'undefined') return null;
+    const el = new Audio();
+    el.preload = 'none';
+    el.muted = this.muted;
+    el.volume = 0;
+    this.directAudio = el;
+    return el;
+  }
+
+  private buildAttemptPlan(stationId: RadioStationId): StreamAttempt[] {
+    const meta = this.resolved[stationId];
+    if (!meta || meta.streams.length === 0) return [];
+    const plan: StreamAttempt[] = [];
+    let firstCorsUrl: string | null = null;
+    for (const cand of meta.streams) {
+      const mode = cand.cors === false ? 'direct' : 'cors';
+      if (mode === 'cors' && firstCorsUrl === null) {
+        firstCorsUrl = cand.url;
+      }
+      plan.push({ url: cand.url, mode });
+    }
+    if (firstCorsUrl !== null) {
+      plan.push({ url: firstCorsUrl, mode: 'direct' });
+    }
+    return plan;
+  }
+
+  private tuneCurrentStation(): void {
+    const stationId = this.station;
+    if (stationId === 'off' || this.disposed) return;
+
+    const plan = this.buildAttemptPlan(stationId);
+    if (plan.length === 0) {
+      this.stopPlayback('error');
+      this.notifyStateChange();
+      return;
+    }
+
+    const token = ++this.tuneToken;
+    this.clearTuneTimer();
+    this.stopElement(this.corsAudio);
+    this.stopElement(this.directAudio);
+    this.tunedStation = stationId;
+    this.activeMode = null;
+    this.activeStreamUrl = '';
+    this.streamStatus = 'tuning';
+    this.notifyStateChange();
+
+    const tryAttempt = (index: number): void => {
+      if (this.disposed || token !== this.tuneToken || this.station !== stationId) return;
+      if (index >= plan.length) {
+        this.clearTuneTimer();
+        this.stopElement(this.corsAudio);
+        this.stopElement(this.directAudio);
+        this.activeMode = null;
+        this.activeStreamUrl = '';
+        this.streamStatus = 'error';
+        this.notifyStateChange();
+        return;
+      }
+
+      const attempt = plan[index];
+      const useDirect = attempt.mode === 'direct' || !this.corsAudio;
+      const target = useDirect ? this.ensureDirectAudio() : this.corsAudio;
+      const other = useDirect ? this.corsAudio : this.directAudio;
+      if (!target) {
+        tryAttempt(index + 1);
+        return;
+      }
+
+      this.stopElement(other);
+      this.clearTuneTimer();
+      this.activeMode = useDirect ? 'direct' : 'cors';
+      this.activeStreamUrl = attempt.url;
+
+      if (useDirect) {
+        target.muted = this.muted;
+        target.volume = this.running && !this.paused ? (this.lastDucked ? DIRECT_VOL_DUCKED : DIRECT_VOL_NORMAL) : 0;
+      }
+
+      const advance = () => {
+        if (this.disposed || token !== this.tuneToken) return;
+        this.clearTuneTimer();
+        tryAttempt(index + 1);
+      };
+
+      target.onplaying = () => {
+        if (this.disposed || token !== this.tuneToken) return;
+        this.clearTuneTimer();
+        this.streamStatus = 'playing';
+        const meta = this.resolved[stationId];
+        const uuid = meta?.resolvedUuid ?? meta?.stationUuid;
+        if (this.mirror && uuid && !this.reportedUuids.has(uuid)) {
+          this.reportedUuids.add(uuid);
+          reportRadioBrowserClick(this.mirror, uuid);
+        }
+        this.notifyStateChange();
+      };
+
+      target.onerror = () => {
+        advance();
+      };
+
+      this.tuneTimer = setTimeout(() => {
+        advance();
+      }, TUNE_TIMEOUT_MS);
+
+      target.src = attempt.url;
+      target.load();
+      void target.play().catch((err: unknown) => {
+        if (this.disposed || token !== this.tuneToken) return;
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (err instanceof DOMException && err.name === 'NotAllowedError') {
+          // Autoplay blocked before gesture; clear tunedStation so next update retries.
+          this.clearTuneTimer();
+          this.tunedStation = null;
+          return;
+        }
+        advance();
+      });
+    };
+
+    tryAttempt(0);
   }
 
   private staticBurst(): void {
@@ -93,174 +448,11 @@ export class KarachiFm {
     src.stop(t + 0.11);
   }
 
-  private noiseHit(at: number, dur: number, freq: number, q: number, gain: number, type: BiquadFilterType, pan = 0): void {
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.sharedNoise;
-    const f = this.ctx.createBiquadFilter();
-    f.type = type;
-    f.frequency.setValueAtTime(freq, at);
-    f.Q.value = q;
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(Math.max(0.0005, gain), at);
-    g.gain.exponentialRampToValueAtTime(0.0005, at + dur);
-    src.connect(f).connect(g);
-    this.connectBus(g, pan);
-    src.start(at, Math.random() * 1.4);
-    src.stop(at + dur + 0.02);
-  }
-
-  private memThump(at: number, f0: number, f1: number, dur: number, gain: number, pan = 0): void {
-    const o = this.ctx.createOscillator();
-    o.type = 'sine';
-    o.frequency.setValueAtTime(f0, at);
-    o.frequency.exponentialRampToValueAtTime(Math.max(24, f1), at + dur);
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(gain, at);
-    g.gain.exponentialRampToValueAtTime(0.0008, at + dur);
-    o.connect(g);
-    this.connectBus(g, pan);
-    o.start(at);
-    o.stop(at + dur + 0.02);
-  }
-
-  private dholSlap(at: number, gain: number): void {
-    const o = this.ctx.createOscillator();
-    o.type = 'triangle';
-    o.frequency.setValueAtTime(430, at);
-    o.frequency.exponentialRampToValueAtTime(270, at + 0.045);
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(gain, at);
-    g.gain.exponentialRampToValueAtTime(0.001, at + 0.05);
-    o.connect(g);
-    this.connectBus(g, 0.18);
-    o.start(at);
-    o.stop(at + 0.06);
-    this.noiseHit(at, 0.038, 2100, 3.5, gain * 0.55, 'bandpass', 0.18);
-  }
-
-  private benjoPluck(at: number, freq: number, dur: number, gain: number): void {
-    const lp = this.ctx.createBiquadFilter();
-    lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(Math.min(4800, freq * 6.5), at);
-    lp.frequency.exponentialRampToValueAtTime(Math.max(520, freq * 2.2), at + dur);
-    lp.Q.value = 2.2;
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(0.0001, at);
-    g.gain.linearRampToValueAtTime(gain, at + 0.008);
-    g.gain.exponentialRampToValueAtTime(0.0008, at + dur);
-    for (const detune of [-4, 4]) {
-      const o = this.ctx.createOscillator();
-      o.type = detune < 0 ? 'sawtooth' : 'triangle';
-      o.frequency.setValueAtTime(freq, at);
-      o.detune.value = detune;
-      o.connect(lp);
-      o.start(at);
-      o.stop(at + dur + 0.02);
-    }
-    lp.connect(g);
-    this.connectBus(g, 0.08);
-  }
-
-  private synthLead(at: number, freq: number, dur: number, gain: number, type: OscillatorType, cutoff: number, pan: number): void {
-    const lp = this.ctx.createBiquadFilter();
-    lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(cutoff, at);
-    lp.frequency.exponentialRampToValueAtTime(Math.max(240, cutoff * 0.45), at + dur);
-    lp.Q.value = 1.6;
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(0.0001, at);
-    g.gain.linearRampToValueAtTime(gain, at + 0.01);
-    g.gain.exponentialRampToValueAtTime(0.0008, at + dur);
-    for (const detune of [-5, 5]) {
-      const o = this.ctx.createOscillator();
-      o.type = type;
-      o.frequency.setValueAtTime(freq, at);
-      o.detune.value = detune;
-      o.connect(lp);
-      o.start(at);
-      o.stop(at + dur + 0.02);
-    }
-    lp.connect(g);
-    this.connectBus(g, pan);
-  }
-
-  private triggerStep(at: number, station: RadioStationId, step: number, stepDur: number, fever: number): void {
-    const meta = RADIO_STATIONS[station];
-    const hit = meta.rhythm[step % meta.rhythm.length] ?? 0;
-    const note = meta.melody[step % meta.melody.length] ?? 0;
-
-    if (station === 'dhol') {
-      if (hit === 1 || hit === 2) this.memThump(at, hit === 1 ? 122 : 104, 42, 0.12, hit === 1 ? 0.26 : 0.21, -0.15);
-      if (hit === 1 || hit === 3) this.dholSlap(at, step % 4 === 0 ? 0.22 : 0.17);
-      if (fever > 0.6 && (step % 2 === 1)) this.noiseHit(at, 0.025, 5800, 2.5, 0.065, 'highpass', -0.2);
-      if (step % 8 === 0) {
-        this.synthLead(at, step % 16 === 0 ? 130.81 : 146.83, stepDur * 3.2, 0.14, 'triangle', 680, -0.06);
-      }
-      if (note > 0) this.benjoPluck(at, note, stepDur * 1.45, 0.22);
-    } else if (station === 'lyari') {
-      if (hit === 1 || hit === 3) this.memThump(at, 135, 38, 0.17, 0.28, 0);
-      if (hit === 2) {
-        this.memThump(at, 190, 95, 0.06, 0.16, 0.1);
-        this.noiseHit(at, 0.085, 2400, 1.3, 0.22, 'bandpass', 0.1);
-      }
-      if (hit === 3 || hit === 4) this.noiseHit(at, 0.028, 7200, 1.8, 0.08, 'highpass', -0.22);
-      if (note > 0) {
-        this.synthLead(
-          at,
-          note,
-          stepDur * 1.65,
-          note < 140 ? 0.22 : 0.19,
-          'sawtooth',
-          note < 140 ? 1150 : 1850 + fever * 320,
-          0.08,
-        );
-      }
-    } else if (station === 'clifton') {
-      if (hit === 1) this.memThump(at, 96, 44, 0.14, 0.30, 0);
-      if (hit === 2) this.noiseHit(at, 0.065, 1750, 2.2, 0.17, 'bandpass', 0.16);
-      if (hit === 3) this.dholSlap(at, 0.18);
-      if (hit === 4) this.noiseHit(at, 0.026, 6400, 2.0, 0.075, 'highpass', -0.18);
-      if (step % 8 === 0) {
-        this.synthLead(at, step % 16 === 0 ? 110 : 98, stepDur * 3.4, 0.21, 'triangle', 760, 0.05);
-      }
-      if (note > 0) this.synthLead(at, note, stepDur * 1.95, 0.25, 'triangle', 2600 + fever * 360, -0.12);
-    }
-  }
-
-  update(dt: number, running: boolean, hornActive: boolean, fever: number): void {
-    const now = this.ctx.currentTime;
-    const active = this.station !== 'off' && running;
-    if (hornActive !== this.lastDucked || active !== this.lastActive) {
-      this.lastDucked = hornActive;
-      this.lastActive = active;
-      this.bus.gain.setTargetAtTime(active ? (hornActive ? 0.38 : 1.05) : 0, now, active ? 0.06 : 0.02);
-    }
-
-    if (!active || dt <= 0 || this.ctx.state !== 'running') {
-      this.nextStepTime = 0;
-      return;
-    }
-
-    const meta = RADIO_STATIONS[this.station];
-    const safeFever = Math.max(0, Math.min(2, fever));
-    const bpm = Math.min(meta.maxFeverBpm, meta.baseBpm + safeFever * 7);
-    const stepDur = 60 / bpm / 4;
-
-    if (this.nextStepTime <= 0 || this.nextStepTime < now - 0.12 || this.nextStepTime > now + 1.0) {
-      this.nextStepTime = now + 0.015;
-    }
-
-    const horizon = now + 0.32;
-    let scheduled = 0;
-    while (this.nextStepTime < horizon && scheduled < 6) {
-      this.triggerStep(this.nextStepTime, this.station, this.step++, stepDur, safeFever);
-      this.nextStepTime += stepDur;
-      scheduled++;
-    }
-  }
-
   dispose(): void {
+    this.disposed = true;
+    this.stopPlayback('off');
     try {
+      this.corsSource?.disconnect();
       this.bus.disconnect();
       this.fmFilter.disconnect();
     } catch {

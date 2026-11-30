@@ -274,6 +274,8 @@ button { font-family: var(--display); cursor: pointer; }
 .hud-radio-pill:hover { background: var(--navy-2); color: #fff; }
 .hud-radio-pill:focus-visible { outline: 2px solid var(--lime); outline-offset: 2px; }
 .hud-radio-pill.off { border-right-color: #64748b; color: #94a3b8; }
+.hud-radio-pill.tuning { border-right-color: #fbbf24; }
+.hud-radio-pill.signal-lost { border-right-color: #f43f5e; color: #fda4af; }
 @media (pointer: coarse) {
   .hud-radio-pill { min-block-size: 36px; padding: 4px 12px 4px 14px; }
 }

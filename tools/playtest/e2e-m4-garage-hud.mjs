@@ -582,15 +582,15 @@ async function main() {
           const hudBefore = await readHudLayout(page);
           assert.equal(hudBefore.integText, '115/115', `Expected armored maxIntegrity 115/115 HP, got ${hudBefore.integText}`);
           assert.ok(hudBefore.speedNum > 2, `Expected speed > 2 km/h, got ${hudBefore.speedNum}`);
-          assert.equal(hudBefore.radioLabel, 'FM 101 DHOL');
+          assert.equal(hudBefore.radioLabel, 'CITY FM 89');
           const hornId = await page.evalFn(`window.__KT3D_AUDIO__.hornId`);
           assert.equal(hornId, 'pak-melody');
 
           // Click .hud-radio-pill to cycle station live
           await page.click('.hud-radio-pill');
-          await page.waitFor(`window.__KT3D_AUDIO__.radioStation === 'lyari'`, 4000);
+          await page.waitFor(`window.__KT3D_AUDIO__.radioStation === 'fm100'`, 4000);
           const hudAfterRadio = await readHudLayout(page);
-          assert.equal(hudAfterRadio.radioLabel, 'FM 104 LYARI');
+          assert.equal(hudAfterRadio.radioLabel, 'FM 100 PAK');
           assertHudNoOverlap(hudAfterRadio, 1280, 720, 'desktop-saddar-hud');
           await page.shot('05-desktop-saddar-hud');
         },
@@ -638,10 +638,10 @@ async function main() {
             await sleep(300);
 
             await page.click('.hud-radio-pill');
-            await page.waitFor(`window.__KT3D_AUDIO__.radioStation === 'lyari'`, 4000);
+            await page.waitFor(`window.__KT3D_AUDIO__.radioStation === 'fm100'`, 4000);
             const hud = await readHudLayout(page);
             assert.equal(hud.integText, '115/115');
-            assert.equal(hud.radioLabel, 'FM 104 LYARI');
+            assert.equal(hud.radioLabel, 'FM 100 PAK');
             assertHudNoOverlap(hud, vp.width, vp.height, `${vp.label}-hud`);
             await page.shot(vp.hudShot);
           },

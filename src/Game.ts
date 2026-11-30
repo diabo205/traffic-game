@@ -1,5 +1,5 @@
-import { RADIO_STATIONS, RADIO_STATION_ORDER, SoundEngine } from './audio/SoundEngine';
-import type { RadioStationId } from './audio/SoundEngine';
+import { DEFAULT_RADIO_STATION, RADIO_STATIONS, RADIO_STATION_ORDER, SoundEngine } from './audio/SoundEngine';
+import type { RadioStationId, RadioStreamStatus } from './audio/SoundEngine';
 import { InputManager } from './input/InputManager';
 import type { TouchSteerMode } from './input/InputManager';
 import { Renderer } from './render/Renderer';
@@ -75,10 +75,12 @@ function parseCityBest(raw: string | null): { earned: number; rank?: ShiftRank }
 }
 
 function parseRadioPref(raw: string | null): RadioStationId {
-  if (raw === '0') return 'off';
-  if (raw === '1') return 'dhol';
+  if (raw === '0' || raw === 'off') return 'off';
+  if (raw === '1' || raw === 'dhol') return 'cityfm89';
+  if (raw === 'lyari') return 'fm100';
+  if (raw === 'clifton') return 'radiopak';
   if (raw && (RADIO_STATION_ORDER as readonly string[]).includes(raw)) return raw as RadioStationId;
-  return 'dhol';
+  return DEFAULT_RADIO_STATION;
 }
 
 /**
@@ -151,6 +153,9 @@ export class Game {
     });
 
     this.hud = new Hud(uiRoot);
+    this.audio.onRadioChange = (station: RadioStationId, status: RadioStreamStatus) => {
+      this.hud.setRadio(station, status);
+    };
     this.hud.setMode(mode);
     this.hud.setVehicle(this.vehicle, this.garageStore.bank);
     this.hud.setTimeOfDay(this.tod);
@@ -260,8 +265,9 @@ export class Game {
     const hornOverride = askedHorn && HORN_CATALOG.some((h) => h.id === askedHorn) ? (askedHorn as HornId) : undefined;
     const askedRadio = params.get('radio');
     const radioOverride =
-      askedRadio && (RADIO_STATION_ORDER as readonly string[]).includes(askedRadio)
-        ? (askedRadio as RadioStationId)
+      askedRadio &&
+      (['0', '1', 'dhol', 'lyari', 'clifton', ...(RADIO_STATION_ORDER as readonly string[])].includes(askedRadio))
+        ? parseRadioPref(askedRadio)
         : undefined;
 
     const renderer = await Renderer.create(container, lowSpec);
@@ -663,13 +669,13 @@ export class Game {
 
   private setRadioStation(station: RadioStationId, save = true, playStatic = false): void {
     this.audio.setRadioStation(station, playStatic);
-    this.hud.setRadio(station);
+    this.hud.setRadio(station, this.audio.getDiagnostics().radioStreamStatus);
     if (save) storageSet('kt3d.radio', station);
   }
 
   private toggleRadio(): void {
     const next = this.audio.cycleRadioStation();
-    this.hud.setRadio(next);
+    this.hud.setRadio(next, this.audio.getDiagnostics().radioStreamStatus);
     storageSet('kt3d.radio', next);
     if (!this.hud.settingsOpen && !this.paused) {
       this.toastNow(`📻 ${RADIO_STATIONS[next].toastLabel}`, next !== 'off');

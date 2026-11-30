@@ -1,15 +1,22 @@
 import type { NpcKind, NpcView, PlayerVehicle } from '../sim/types';
 import type { HornId, UpgradeTier } from '../sim/upgrades';
-import { ENGINE_PROFILES, NPC_ACOUSTIC_PROFILE, RADIO_STATIONS, RADIO_STATION_ORDER } from './engineDspMath';
-import type { RadioStationId } from './engineDspMath';
+import {
+  DEFAULT_RADIO_STATION,
+  ENGINE_PROFILES,
+  NPC_ACOUSTIC_PROFILE,
+  RADIO_STATIONS,
+  RADIO_STATION_ORDER,
+} from './engineDspMath';
+import type { RadioApiStatus, RadioStationId, RadioStreamStatus, ResolvedRadioStation } from './engineDspMath';
 import { EngineVoice } from './EngineVoice';
 import type { EngineBackend } from './EngineVoice';
 import { HornSynth } from './HornSynth';
 import { KarachiFm } from './KarachiFm';
+import { createPresetStationMap, fetchRadioBrowserStations } from './radioBrowserApi';
 import { SpatialTrafficAudio } from './SpatialTrafficAudio';
 
-export { ENGINE_PROFILES as SOUND_PROFILE, RADIO_STATIONS, RADIO_STATION_ORDER };
-export type { EngineBackend, RadioStationId };
+export { DEFAULT_RADIO_STATION, ENGINE_PROFILES as SOUND_PROFILE, RADIO_STATIONS, RADIO_STATION_ORDER };
+export type { EngineBackend, RadioApiStatus, RadioStationId, RadioStreamStatus };
 
 /**
  * M3 Procedural Audio Architecture (Worklet-first with synchronous fallback).
@@ -49,6 +56,11 @@ export interface AudioDiagnostics {
   hornId: HornId;
   radioStation: RadioStationId;
   radioOn: boolean;
+  radioStationName: string;
+  radioApiStatus: RadioApiStatus;
+  radioStreamStatus: RadioStreamStatus;
+  radioStreamUrl: string;
+  radioLiveStationCount: number;
   activeDopplerVoices: number;
   musicRms: number;
   sfxRms: number;
@@ -93,10 +105,18 @@ export class SoundEngine {
   private rainFilter!: BiquadFilterNode;
 
   // Desired state persisted across lazy AudioContext unlock
-  private desiredRadioStation: RadioStationId = 'dhol';
+  private desiredRadioStation: RadioStationId = DEFAULT_RADIO_STATION;
   private desiredHornId: HornId = 'stock';
   private currentVehicle: PlayerVehicle = 'alto';
   private currentEngineTier = 0;
+
+  private resolvedStations: Record<RadioStationId, ResolvedRadioStation> = createPresetStationMap();
+  private radioApiStatus: RadioApiStatus = 'idle';
+  private radioMirror: string | null = null;
+  private radioLiveCount = 0;
+  private radioFetchStarted = false;
+  private radioFetchAbort: AbortController | null = null;
+  onRadioChange?: (station: RadioStationId, status: RadioStreamStatus) => void;
 
   private visHandler: (() => void) | null = null;
   private stateHandler: (() => void) | null = null;
@@ -119,6 +139,11 @@ export class SoundEngine {
       hornId: this.desiredHornId,
       radioStation: this.desiredRadioStation,
       radioOn: this.desiredRadioStation !== 'off',
+      radioStationName: RADIO_STATIONS[this.desiredRadioStation].label,
+      radioApiStatus: this.radioApiStatus,
+      radioStreamStatus: this.desiredRadioStation === 'off' ? 'off' : 'tuning',
+      radioStreamUrl: '',
+      radioLiveStationCount: 0,
       activeDopplerVoices: 0,
       musicRms: 0,
       sfxRms: 0,
@@ -126,6 +151,9 @@ export class SoundEngine {
       muted: this.muted,
     };
     this.syncDiagnostics();
+    if (this.desiredRadioStation !== 'off') {
+      this.ensureRadioBrowserFetched();
+    }
   }
 
   get unlocked(): boolean {
@@ -160,6 +188,38 @@ export class SoundEngine {
     return Math.sqrt(sumSq / this.meterBuf.length);
   }
 
+  private ensureRadioBrowserFetched(): void {
+    if (this.radioFetchStarted || this.disposed || typeof fetch !== 'function') return;
+    this.radioFetchStarted = true;
+    this.radioApiStatus = 'loading';
+    this.syncDiagnostics();
+
+    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    this.radioFetchAbort = ac;
+
+    void fetchRadioBrowserStations({ signal: ac?.signal })
+      .then((res) => {
+        if (this.disposed) return;
+        this.resolvedStations = res.stations;
+        this.radioMirror = res.mirror;
+        this.radioLiveCount = res.liveCount;
+        this.radioApiStatus = res.mirror ? 'ready' : 'fallback';
+        this.fmRadio?.updateResolvedStations(
+          res.stations,
+          this.radioApiStatus,
+          res.mirror,
+          res.liveCount,
+        );
+        this.syncDiagnostics();
+      })
+      .catch(() => {
+        if (this.disposed) return;
+        this.radioApiStatus = 'fallback';
+        this.fmRadio?.updateResolvedStations(this.resolvedStations, 'fallback', null, 0);
+        this.syncDiagnostics();
+      });
+  }
+
   private syncDiagnostics(): void {
     const d = this.diagnostics;
     const state = this.ctx ? this.ctx.state : 'uninitialized';
@@ -172,6 +232,18 @@ export class SoundEngine {
     d.hornId = this.hornSynth ? this.hornSynth.getHorn() : this.desiredHornId;
     d.radioStation = this.fmRadio ? this.fmRadio.getStation() : this.desiredRadioStation;
     d.radioOn = d.radioStation !== 'off';
+    const meta = this.fmRadio
+      ? this.fmRadio.getStationMeta(d.radioStation)
+      : this.resolvedStations[d.radioStation];
+    d.radioStationName = meta?.liveName ?? meta?.label ?? RADIO_STATIONS[d.radioStation].label;
+    d.radioApiStatus = this.fmRadio ? this.fmRadio.getApiStatus() : this.radioApiStatus;
+    d.radioStreamStatus = this.fmRadio
+      ? this.fmRadio.getStreamStatus()
+      : d.radioStation === 'off'
+        ? 'off'
+        : 'tuning';
+    d.radioStreamUrl = this.fmRadio ? this.fmRadio.getActiveStreamUrl() : '';
+    d.radioLiveStationCount = this.fmRadio ? this.fmRadio.getLiveStationCount() : this.radioLiveCount;
     d.activeDopplerVoices = this.spatialTraffic ? this.spatialTraffic.activeCount : 0;
     const mRms = this.readRms(this.musicAnalyser);
     const sRms = this.readRms(this.sfxAnalyser);
@@ -186,15 +258,19 @@ export class SoundEngine {
   }
 
   setRadio(on: boolean): void {
-    this.setRadioStation(on ? 'dhol' : 'off', false);
+    this.setRadioStation(on ? DEFAULT_RADIO_STATION : 'off', false);
   }
 
   setRadioStation(station: RadioStationId, playStatic = false): void {
     if (playStatic && (!this.ctx || this.ctx.state === 'suspended')) this.unlock();
     this.desiredRadioStation = station;
     this.musicPeakRms = 0;
+    if (station !== 'off') this.ensureRadioBrowserFetched();
     this.fmRadio?.setStation(station, playStatic);
     this.syncDiagnostics();
+    if (!this.fmRadio) {
+      this.onRadioChange?.(station, station === 'off' ? 'off' : 'tuning');
+    }
   }
 
   cycleRadioStation(): RadioStationId {
@@ -204,7 +280,11 @@ export class SoundEngine {
       : RADIO_STATION_ORDER[(RADIO_STATION_ORDER.indexOf(this.desiredRadioStation) + 1) % RADIO_STATION_ORDER.length];
     this.desiredRadioStation = next;
     this.musicPeakRms = 0;
+    if (next !== 'off') this.ensureRadioBrowserFetched();
     this.syncDiagnostics();
+    if (!this.fmRadio) {
+      this.onRadioChange?.(next, next === 'off' ? 'off' : 'tuning');
+    }
     return next;
   }
 
@@ -295,7 +375,18 @@ export class SoundEngine {
       (pan, intensity) => this.passingRush(pan, intensity),
       (pan, kind, ratio) => this.npcHorn(pan, kind, ratio),
     );
-    this.fmRadio = new KarachiFm(ctx, this.musicBus, this.noise, this.desiredRadioStation);
+    this.fmRadio = new KarachiFm(ctx, this.musicBus, this.noise, this.desiredRadioStation, {
+      initialResolved: this.resolvedStations,
+      initialApiStatus: this.radioApiStatus,
+      initialMirror: this.radioMirror,
+      initialLiveCount: this.radioLiveCount,
+      initialMuted: this.muted,
+      onStateChange: () => {
+        this.syncDiagnostics();
+        this.onRadioChange?.(this.diagnostics.radioStation, this.diagnostics.radioStreamStatus);
+      },
+    });
+    if (this.userPaused) this.fmRadio.setPaused(true);
 
     this.buildScreech(ctx);
     this.buildRoad(ctx);
@@ -309,9 +400,13 @@ export class SoundEngine {
         const c = this.ctx;
         if (!c) return;
         if (document.visibilityState === 'hidden') {
+          this.fmRadio?.setPaused(true);
           if (c.state === 'running') void c.suspend().then(() => this.syncDiagnostics()).catch(() => {});
-        } else if (!this.userPaused && c.state === 'suspended') {
-          void c.resume().then(() => this.syncDiagnostics()).catch(() => {});
+        } else if (!this.userPaused) {
+          this.fmRadio?.setPaused(false);
+          if (c.state === 'suspended') {
+            void c.resume().then(() => this.syncDiagnostics()).catch(() => {});
+          }
         }
       };
       document.addEventListener('visibilitychange', this.visHandler);
@@ -326,6 +421,7 @@ export class SoundEngine {
   /** Pause menu: freeze all sound cleanly (engine loops included). */
   setPaused(p: boolean): void {
     this.userPaused = p;
+    this.fmRadio?.setPaused(p);
     const ctx = this.ctx;
     if (!ctx) {
       this.syncDiagnostics();
@@ -341,6 +437,7 @@ export class SoundEngine {
 
   setMuted(m: boolean): void {
     this.muted = m;
+    this.fmRadio?.setMuted(m);
     if (this.ctx) this.master.gain.setTargetAtTime(m ? 0 : 0.72, this.ctx.currentTime, 0.05);
     this.syncDiagnostics();
   }
@@ -764,6 +861,8 @@ export class SoundEngine {
 
   dispose(): void {
     this.disposed = true;
+    this.radioFetchAbort?.abort();
+    this.radioFetchAbort = null;
     if (this.visHandler && typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.visHandler);
       this.visHandler = null;

@@ -5,11 +5,13 @@ import { loadSimModules } from './helpers.mjs';
 
 let mods;
 let dspMod;
+let radioMod;
 let workletMod;
 
 before(async () => {
   mods = await loadSimModules();
   dspMod = await mods.server.ssrLoadModule('/src/audio/engineDspMath.ts');
+  radioMod = await mods.server.ssrLoadModule('/src/audio/radioBrowserApi.ts');
   workletMod = await mods.server.ssrLoadModule('/src/audio/engineWorkletSource.ts');
 });
 
@@ -188,9 +190,9 @@ describe('Tier 1 (V2 M3) — AudioWorklet Engine DSP, Doppler Traffic, Horns & K
     assert.equal(slots[0].slot, 0);
   });
 
-  it('defines valid HORN_SEQUENCES for every HORN_CATALOG entry and valid RADIO_STATIONS patterns', () => {
+  it('defines valid HORN_SEQUENCES for every HORN_CATALOG entry and valid Radio Browser station presets', () => {
     const { HORN_CATALOG } = mods.upgrades;
-    const { HORN_SEQUENCES, RADIO_STATIONS, RADIO_STATION_ORDER } = dspMod;
+    const { HORN_SEQUENCES, RADIO_STATIONS, RADIO_STATION_ORDER, DEFAULT_RADIO_STATION } = dspMod;
 
     for (const item of HORN_CATALOG) {
       const def = HORN_SEQUENCES[item.id];
@@ -201,12 +203,107 @@ describe('Tier 1 (V2 M3) — AudioWorklet Engine DSP, Doppler Traffic, Horns & K
       }
     }
 
-    assert.deepEqual([...RADIO_STATION_ORDER], ['dhol', 'lyari', 'clifton', 'off']);
-    for (const id of ['dhol', 'lyari', 'clifton']) {
+    assert.equal(DEFAULT_RADIO_STATION, 'cityfm89');
+    assert.deepEqual([...RADIO_STATION_ORDER], ['cityfm89', 'fm100', 'radiopak', 'fm91', 'off']);
+    for (const id of ['cityfm89', 'fm100', 'radiopak', 'fm91']) {
       const st = RADIO_STATIONS[id];
-      assert.ok(st && st.rhythm.length >= 16 && st.melody.length >= 16, `${id}: invalid station patterns`);
-      assert.ok(st.baseBpm > 60 && st.maxFeverBpm >= st.baseBpm);
+      assert.ok(st && st.stationUuid.length > 0, `${id}: missing stationUuid`);
+      assert.ok(st.hudLabel.length > 0 && st.toastLabel.length > 0 && st.homepage.startsWith('https://'));
+      assert.ok(Array.isArray(st.defaultStreams) && st.defaultStreams.length >= 1, `${id}: missing defaultStreams`);
     }
-    assert.equal(RADIO_STATIONS.off.rhythm.length, 0);
+    assert.equal(RADIO_STATIONS.off.defaultStreams.length, 0);
+  });
+
+  it('sanitizes, filters, orders, and merges Radio Browser API station records cleanly', () => {
+    const {
+      sanitizeStreamUrl,
+      filterPlayableRadioBrowserStations,
+      orderStreamsForPage,
+      mergeRadioBrowserResults,
+      createPresetStationMap,
+    } = radioMod;
+
+    assert.equal(sanitizeStreamUrl('https://radio.cityfm89.com/stream'), 'https://radio.cityfm89.com/stream');
+    assert.equal(sanitizeStreamUrl('https://example.com/a.m3u8'), null);
+    assert.equal(sanitizeStreamUrl('https://example.com/bad](https://example.com'), null);
+    assert.equal(sanitizeStreamUrl('ftp://example.com/stream'), null);
+
+    const sample = [
+      {
+        stationuuid: 'daed4a04-0bca-4296-a5b4-cb19a0887812',
+        name: 'City FM 89',
+        url: 'https://radio.cityfm89.com/stream',
+        url_resolved: 'https://radio.cityfm89.com/stream',
+        codec: 'aac',
+        bitrate: 96,
+        hls: 0,
+        lastcheckok: 1,
+        clickcount: 24,
+      },
+      {
+        stationuuid: 'broken-1',
+        name: 'Broken Station',
+        url: 'https://broken.example.com/stream',
+        codec: 'MP3',
+        hls: 0,
+        lastcheckok: 0,
+        clickcount: 999,
+      },
+      {
+        stationuuid: 'hls-1',
+        name: 'HLS Station',
+        url: 'https://hls.example.com/live.m3u8',
+        codec: 'AAC',
+        hls: 1,
+        lastcheckok: 1,
+        clickcount: 500,
+      },
+      {
+        stationuuid: 'pak-alt',
+        name: 'Radio Pakistan Live',
+        url: 'https://whmsonic.radio.gov.pk:7003/stream',
+        codec: 'MP3',
+        bitrate: 128,
+        hls: 0,
+        lastcheckok: 1,
+        clickcount: 42,
+        homepage: 'https://www.radio.gov.pk/live-streaming',
+      },
+    ];
+
+    const playable = filterPlayableRadioBrowserStations(sample);
+    assert.equal(playable.length, 2);
+
+    const httpsOrdered = orderStreamsForPage(
+      [
+        { url: 'http://162.244.80.118:3024/stream.mp3', cors: true },
+        { url: 'https://cast4.servcast.net/proxy/karachi/stream', cors: false },
+      ],
+      'https:',
+    );
+    assert.deepEqual(
+      httpsOrdered.map((s) => s.url),
+      ['https://cast4.servcast.net/proxy/karachi/stream'],
+    );
+
+    const httpOrdered = orderStreamsForPage(
+      [
+        { url: 'https://cast4.servcast.net/proxy/karachi/stream', cors: false },
+        { url: 'http://162.244.80.118:3024/stream.mp3', cors: true },
+      ],
+      'http:',
+    );
+    assert.equal(httpOrdered[0].url, 'http://162.244.80.118:3024/stream.mp3');
+
+    const merged = mergeRadioBrowserResults(sample, 'http:');
+    assert.equal(merged.cityfm89.source, 'radio-browser');
+    assert.equal(merged.cityfm89.streams[0].url, 'https://radio.cityfm89.com/stream');
+    assert.equal(merged.radiopak.source, 'radio-browser');
+    assert.equal(merged.radiopak.streams[0].url, 'https://whmsonic.radio.gov.pk:7003/stream');
+    assert.equal(merged.fm91.source, 'preset');
+
+    const fallback = createPresetStationMap('http:');
+    assert.equal(fallback.cityfm89.source, 'preset');
+    assert.ok(fallback.fm100.streams.length >= 2);
   });
 });
