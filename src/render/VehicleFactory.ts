@@ -56,12 +56,16 @@ function gltfTexture(t: THREE.Texture): THREE.Texture {
 }
 
 const matCache = new Map<string, THREE.Material>();
-function lambert(color: THREE.ColorRepresentation, opts: { emissive?: THREE.ColorRepresentation; map?: THREE.Texture } = {}): THREE.MeshLambertMaterial {
-  const key = `${new THREE.Color(color).getHexString()}|${opts.emissive ?? ''}|${opts.map?.uuid ?? ''}`;
+function lambert(
+  color: THREE.ColorRepresentation,
+  opts: { emissive?: THREE.ColorRepresentation; emissiveIntensity?: number; map?: THREE.Texture } = {},
+): THREE.MeshLambertMaterial {
+  const key = `${new THREE.Color(color).getHexString()}|${opts.emissive ?? ''}|${opts.emissiveIntensity ?? ''}|${opts.map?.uuid ?? ''}`;
   let m = matCache.get(key) as THREE.MeshLambertMaterial | undefined;
   if (!m) {
     m = new THREE.MeshLambertMaterial({ color, flatShading: true, map: opts.map ?? null });
     if (opts.emissive !== undefined) m.emissive = new THREE.Color(opts.emissive);
+    if (opts.emissiveIntensity !== undefined) m.emissiveIntensity = opts.emissiveIntensity;
     matCache.set(key, m);
   }
   return m;
@@ -109,6 +113,60 @@ function box(parent: THREE.Object3D, w: number, h: number, l: number, mat: THREE
   return add(parent, boxGeo(w, h, l), mat, x, y, z);
 }
 
+function beamShaderMaterial(key: string, opacity: number): THREE.ShaderMaterial {
+  let m = matCache.get(key) as THREE.ShaderMaterial | undefined;
+  if (!m) {
+    m = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color('#fff4d2') },
+        uOpacity: { value: opacity },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        varying vec3 vViewNormal;
+        varying vec3 vViewPos;
+        varying float vLocalY;
+        void main() {
+          vUv = uv;
+          vLocalY = position.y;
+          vViewNormal = normalize(normalMatrix * normal);
+          vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+          vViewPos = -mvPosition.xyz;
+          gl_Position = projectionMatrix * mvPosition;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        varying vec2 vUv;
+        varying vec3 vViewNormal;
+        varying vec3 vViewPos;
+        varying float vLocalY;
+        void main() {
+          float nearLens = 1.0 - smoothstep(0.90, 1.0, vUv.y);
+          float farFade = smoothstep(0.0, 0.12, vUv.y) * pow(clamp(vUv.y, 0.0001, 1.0), 1.85);
+          vec3 N = normalize(vViewNormal);
+          vec3 V = normalize(vViewPos);
+          float ndv = clamp(dot(N, V), 0.0, 1.0);
+          float edge = smoothstep(0.0, 0.72, ndv);
+          edge *= edge;
+          float groundFade = smoothstep(0.04, 0.28, vLocalY);
+          float camFade = smoothstep(0.6, 2.2, length(vViewPos));
+          float alpha = uOpacity * nearLens * farFade * edge * groundFade * camFade;
+          if (alpha < 0.001) discard;
+          gl_FragColor = vec4(uColor, alpha);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.FrontSide,
+    });
+    matCache.set(key, m);
+  }
+  return m;
+}
+
 // Shared palette.
 const M = {
   tyre: () => lambert('#1d1d1f'),
@@ -122,6 +180,9 @@ const M = {
   hair: () => lambert('#1e1712'),
   headOff: () => lambert('#e9e4cf'),
   headOn: () => lambert('#fffbe8', { emissive: '#fff3c4' }),
+  headHigh: () => lambert('#ffffff', { emissive: '#fff7d6', emissiveIntensity: 2.2 }),
+  beamDay: () => beamShaderMaterial('beamDay', 0.10),
+  beamNight: () => beamShaderMaterial('beamNight', 0.26),
   brakeOff: () => lambert('#6e1010'),
   brakeOn: () => lambert('#ff2020', { emissive: '#ff1a1a' }),
   hazardOff: () => lambert('#8a5a12'),
@@ -205,6 +266,28 @@ interface Proto {
 }
 
 const LIGHT_NAMES = ['brake', 'hazard', 'head'] as const;
+
+function attachHeadlightBeams(body: THREE.Group, lights: Lights, origins: THREE.Vector3[]): void {
+  if (origins.length === 0) return;
+  const parts: THREE.BufferGeometry[] = [];
+  for (const o of origins) {
+    const g = new THREE.CylinderGeometry(0.13, 0.82, 6.2, 16, 1, true);
+    g.translate(0, -3.1, 0);
+    g.rotateX(Math.PI / 2 - 0.10);
+    g.translate(o.x, o.y, o.z);
+    parts.push(g);
+  }
+  const merged = mergeGeometries(parts, false);
+  for (const g of parts) g.dispose();
+  if (!merged) return;
+  const beam = new THREE.Mesh(merged, M.beamNight());
+  beam.name = 'beam';
+  beam.visible = false;
+  beam.castShadow = false;
+  beam.renderOrder = 4;
+  body.add(beam);
+  lights.beam = beam;
+}
 
 function attachHeadlightPool(body: THREE.Group, lights: Lights, frontZ: number, width: number, len: number): void {
   const geo = new THREE.PlaneGeometry(width, len);
@@ -314,71 +397,96 @@ function mergeMeshesVC(
  *   - 1 mesh per light group (`brake`, `hazard`, `head`)
  */
 /**
- * Project deterministic 2-band box UVs onto a player `'paint'` mesh:
- *   - Upper UV band (v 0.52..0.98): roof, hood, front, rear
- *   - Lower UV band (v 0.02..0.48): left & right side panels
+ * Ensure player `'paint'` mesh has a valid bounding box and a UV attribute
+ * (object-space tri-planar shader samples the livery texture without box-UV seams).
  */
-function applyPaintBoxUvs(mesh: THREE.Mesh): void {
-  if (mesh.geometry.index) {
-    const nonIndexed = mesh.geometry.toNonIndexed();
-    mesh.geometry.dispose();
-    mesh.geometry = nonIndexed;
-  }
+function preparePaintLiveryMesh(mesh: THREE.Mesh): void {
   const geo = mesh.geometry;
   geo.computeBoundingBox();
-  const bb = geo.boundingBox;
   const pos = geo.getAttribute('position');
-  if (!bb || !pos || pos.count === 0) return;
-
-  const spanX = Math.max(1e-3, bb.max.x - bb.min.x);
-  const spanY = Math.max(1e-3, bb.max.y - bb.min.y);
-  const spanZ = Math.max(1e-3, bb.max.z - bb.min.z);
-  const uvs = new Float32Array(pos.count * 2);
-
-  const a = new THREE.Vector3();
-  const b = new THREE.Vector3();
-  const c = new THREE.Vector3();
-  const ab = new THREE.Vector3();
-  const ac = new THREE.Vector3();
-  const n = new THREE.Vector3();
-
-  for (let i = 0; i + 2 < pos.count; i += 3) {
-    a.fromBufferAttribute(pos, i);
-    b.fromBufferAttribute(pos, i + 1);
-    c.fromBufferAttribute(pos, i + 2);
-    ab.subVectors(b, a);
-    ac.subVectors(c, a);
-    n.crossVectors(ab, ac).normalize();
-
-    const anx = Math.abs(n.x);
-    const any = Math.abs(n.y);
-    const anz = Math.abs(n.z);
-
-    for (let k = 0; k < 3; k++) {
-      const idx = i + k;
-      const px = pos.getX(idx);
-      const py = pos.getY(idx);
-      const pz = pos.getZ(idx);
-      let u: number;
-      let v: number;
-      if (any > 0.6) {
-        // Roof / hood / horizontal decks -> upper band
-        u = (px - bb.min.x) / spanX;
-        v = 0.52 + 0.46 * ((pz - bb.min.z) / spanZ);
-      } else if (anz > anx) {
-        // Front / rear panels -> upper band
-        u = (px - bb.min.x) / spanX;
-        v = 0.52 + 0.46 * ((py - bb.min.y) / spanY);
-      } else {
-        // Left / right body sides -> lower band
-        u = (pz - bb.min.z) / spanZ;
-        v = 0.02 + 0.46 * ((py - bb.min.y) / spanY);
-      }
-      uvs[idx * 2] = u;
-      uvs[idx * 2 + 1] = v;
-    }
+  if (!pos || pos.count === 0) return;
+  if (!geo.getAttribute('uv')) {
+    geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(pos.count * 2), 2));
   }
-  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+}
+
+/**
+ * Attach a seamless 3-zone object-space tri-planar shader to a cloned player `'paint'` material.
+ * Samples Top/Hood/Roof (y), Sides (x), and Front/Rear (z) cleanly with mipmap-safe gradients.
+ */
+function attachTriplanarLivery(
+  mat: THREE.MeshLambertMaterial,
+  boxMin: THREE.Vector3,
+  boxMax: THREE.Vector3,
+): void {
+  const uniforms = {
+    uBoxMin: { value: boxMin.clone() },
+    uBoxMax: { value: boxMax.clone() },
+  };
+  mat.userData.liveryUniforms = uniforms;
+  mat.customProgramCacheKey = () => 'kt3d-triplanar-livery-v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uBoxMin = uniforms.uBoxMin;
+    shader.uniforms.uBoxMax = uniforms.uBoxMax;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vLiveryPos;
+        varying vec3 vLiveryNorm;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vLiveryPos = transformed;
+        vLiveryNorm = normalize(objectNormal);`,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform vec3 uBoxMin;
+        uniform vec3 uBoxMax;
+        varying vec3 vLiveryPos;
+        varying vec3 vLiveryNorm;`,
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#ifdef USE_MAP
+        {
+          vec3 lSpan = max(uBoxMax - uBoxMin, vec3(0.001));
+          vec3 lp = clamp((vLiveryPos - uBoxMin) / lSpan, 0.0, 1.0);
+          vec3 ln = normalize(vLiveryNorm);
+          vec3 an = abs(ln);
+          vec3 lw = pow(max(an, vec3(0.0001)), vec3(10.0));
+          lw /= (lw.x + lw.y + lw.z);
+
+          // Band A: Top / Hood / Roof (canvasX 16..1008 = p.z, canvasY 16..368 = p.x)
+          vec2 uvTop = vec2(
+            mix(0.015625, 0.984375, lp.z),
+            mix(0.984375, 0.640625, lp.x)
+          );
+          // Band B: Left & Right Sides (canvasX 16..1008 = p.z, canvasY 416..752 = 1-p.y)
+          vec2 uvSide = vec2(
+            mix(0.015625, 0.984375, lp.z),
+            mix(0.265625, 0.59375, lp.y)
+          );
+          // Band C: Front (ln.z < 0 -> canvasX 16..496) & Rear (ln.z >= 0 -> canvasX 528..1008), canvasY 800..1008
+          float isRear = step(0.0, ln.z);
+          vec2 uvFace = vec2(
+            mix(mix(0.015625, 0.484375, lp.x), mix(0.515625, 0.984375, lp.x), isRear),
+            mix(0.015625, 0.21875, lp.y)
+          );
+          vec2 uvFaceGrad = vec2(lp.x * 0.46875, lp.y * 0.203125);
+
+          vec4 cTop = texture2D(map, uvTop);
+          vec4 cSide = texture2D(map, uvSide);
+          vec4 cFace = textureGrad(map, uvFace, dFdx(uvFaceGrad), dFdy(uvFaceGrad));
+          diffuseColor *= (cTop * lw.y + cSide * lw.x + cFace * lw.z);
+        }
+        #endif`,
+      );
+  };
 }
 
 function finalize(p: Proto, keepWheels: boolean): void {
@@ -448,7 +556,7 @@ function finalize(p: Proto, keepWheels: boolean): void {
   const paintMerged = paintMeshes.length
     ? mergeMeshes(body, paintMeshes, paintMeshes[0].material as THREE.Material, 'paint', true)
     : null;
-  if (keepWheels && paintMerged) applyPaintBoxUvs(paintMerged);
+  if (keepWheels && paintMerged) preparePaintLiveryMesh(paintMerged);
   if (vcMeshes.length) mergeMeshesVC(body, vcMeshes, 'part_vc', true);
   for (const [mat, list] of byMat) mergeMeshes(body, list, mat, 'part', !mat.transparent);
 
@@ -541,18 +649,27 @@ function bind(kind: VisualKind, root: THREE.Group, wheelRadius: number): Vehicle
       if (level === head && pool === poolOn) return;
       head = level;
       poolOn = pool;
-      if (headMesh) headMesh.material = level > 0 ? M.headOn() : M.headOff();
-      if (beam) beam.visible = level >= 2;
+      if (headMesh) headMesh.material = level >= 2 ? M.headHigh() : level > 0 ? M.headOn() : M.headOff();
+      if (beam) {
+        beam.visible = level >= 2;
+        if (level >= 2) beam.material = pool ? M.beamNight() : M.beamDay();
+      }
       if (poolMesh) {
         const showPool = level > 0 && (pool || level >= 2);
         poolMesh.visible = showPool;
-        if (showPool) poolMesh.material = level >= 2 ? M.poolBright() : M.poolDim();
+        if (showPool) poolMesh.material = (level >= 2 && pool) ? M.poolBright() : M.poolDim();
       }
     },
     applyBuild(build, defaultPaintHex) {
       if (paintMesh) {
         if (!paintCloned) {
-          paintMesh.material = (paintMesh.material as THREE.Material).clone();
+          const cloned = (paintMesh.material as THREE.MeshLambertMaterial).clone();
+          paintMesh.geometry.computeBoundingBox();
+          const bb = paintMesh.geometry.boundingBox;
+          const bMin = bb ? bb.min : new THREE.Vector3(-1, 0, -2);
+          const bMax = bb ? bb.max : new THREE.Vector3(1, 1.5, 2);
+          attachTriplanarLivery(cloned, bMin, bMax);
+          paintMesh.material = cloned;
           paintCloned = true;
         }
         const mat = paintMesh.material as THREE.MeshLambertMaterial;
@@ -629,20 +746,11 @@ export const NPC_RICKSHAW_PAINTS = ['#e8731c', '#f2b51c', '#2e7d32', '#e8731c', 
 export const NPC_ROUTE_BOARDS = ROUTE_BOARDS;
 
 export class VehicleFactory {
-  private beamMaterial: THREE.MeshBasicMaterial | null = null;
   /** Blender/GLTF .glb models; procedural fallback if missing. */
   private models = new Map<string, THREE.Group>();
 
   /** Load all .glb assets and warm shared textures up front. */
   async preload(): Promise<void> {
-    this.beamMaterial = new THREE.MeshBasicMaterial({
-      color: '#fff7d6',
-      transparent: true,
-      opacity: 0.22,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
-    });
     await MeshoptDecoder.ready;
     const loader = new GLTFLoader();
     loader.setMeshoptDecoder(MeshoptDecoder);
@@ -787,22 +895,18 @@ export class VehicleFactory {
     }
     if (lights.head.length) {
       body.updateMatrixWorld(true);
+      const mainHeads = lights.head.filter((m) => !m.name.toLowerCase().includes('fog'));
+      const beamSources = mainHeads.length ? mainHeads : lights.head;
       const box3 = new THREE.Box3();
-      const headCenter = new THREE.Vector3();
-      box3.setFromObject(lights.head[0]).getCenter(headCenter);
-      if (this.beamMaterial) {
-        const beamGeo = new THREE.ConeGeometry(2.2, 14, 12, 1, true);
-        beamGeo.translate(0, -7, 0);
-        beamGeo.rotateX(Math.PI / 2);
-        const beam = new THREE.Mesh(beamGeo, this.beamMaterial);
-        beam.name = 'beam';
-        beam.position.set(0, headCenter.y, headCenter.z);
-        beam.visible = false;
-        beam.castShadow = false;
-        body.add(beam);
-        lights.beam = beam;
-      }
-      attachHeadlightPool(body, lights, headCenter.z, poolSize[0], poolSize[1]);
+      const origins = beamSources.map((src) => {
+        const c = new THREE.Vector3();
+        box3.setFromObject(src).getCenter(c);
+        c.z = box3.min.z + 0.02;
+        return c;
+      });
+      attachHeadlightBeams(body, lights, origins);
+      const frontZ = Math.min(...origins.map((o) => o.z));
+      attachHeadlightPool(body, lights, frontZ, poolSize[0], poolSize[1]);
     }
     return { root, body, wheels, wheelRadius, lights };
   }
@@ -1040,18 +1144,10 @@ export class VehicleFactory {
     // Wheels: narrow track, small 13" wheels.
     for (const [x, z] of [[-0.69, -1.1], [0.69, -1.1], [-0.69, 1.14], [0.69, 1.14]] as const) wheel(body, 0.29, 0.21, x, z, wheels);
     // Dipper flash beam (visible only when flashing).
-    if (this.beamMaterial) {
-      const beamGeo = new THREE.ConeGeometry(2.2, 14, 12, 1, true);
-      beamGeo.translate(0, -7, 0);
-      beamGeo.rotateX(-Math.PI / 2);
-      const beam = new THREE.Mesh(beamGeo, this.beamMaterial);
-      beam.name = 'beam';
-      beam.position.set(0, 0.74, front);
-      beam.visible = false;
-      beam.castShadow = false;
-      body.add(beam);
-      lights.beam = beam;
-    }
+    attachHeadlightBeams(body, lights, [
+      new THREE.Vector3(-0.5, 0.74, front),
+      new THREE.Vector3(0.5, 0.74, front),
+    ]);
     attachHeadlightPool(body, lights, front, 4.6, 11);
     return { root, body, wheels, wheelRadius: 0.29, lights };
   }

@@ -13,10 +13,10 @@ function canvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContex
   return [c, ctx];
 }
 
-function finish(c: HTMLCanvasElement, repeat = false): THREE.CanvasTexture {
+function finish(c: HTMLCanvasElement, repeat = false, anisotropy = 4): THREE.CanvasTexture {
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
+  t.anisotropy = anisotropy;
   if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
   return t;
 }
@@ -575,19 +575,36 @@ export function streetBannerAtlasUv(i: number): readonly [number, number, number
 export function headlightPoolTexture(): THREE.Texture {
   return cached('headlightPool', () => {
     const [c, ctx] = canvas(128, 128);
-    const g = ctx.createRadialGradient(64, 114, 4, 64, 62, 62);
-    g.addColorStop(0, 'rgba(255, 250, 224, 0.95)');
-    g.addColorStop(0.35, 'rgba(255, 240, 190, 0.55)');
-    g.addColorStop(0.7, 'rgba(255, 224, 150, 0.16)');
-    g.addColorStop(1, 'rgba(255, 210, 130, 0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.moveTo(46, 122);
-    ctx.lineTo(82, 122);
-    ctx.lineTo(126, 6);
-    ctx.lineTo(2, 6);
-    ctx.closePath();
-    ctx.fill();
+    const img = ctx.createImageData(128, 128);
+    const data = img.data;
+    for (let y = 0; y < 128; y++) {
+      const t = 1 - y / 127;
+      const halfW = 0.24 + 0.68 * Math.pow(t, 0.85);
+      const nr = Math.min(1, t / 0.08);
+      const nearFade = nr * nr * (3 - 2 * nr);
+      const farFade = Math.pow(Math.max(0, 1 - t), 1.65);
+      const lobeSpread = 0.13 + 0.11 * t;
+      const lobeW = 0.16 + 0.28 * t;
+      const r = Math.round(255);
+      const g = Math.round(248 - 26 * t);
+      const b = Math.round(222 - 72 * t);
+      for (let x = 0; x < 128; x++) {
+        const nx = (x - 63.5) / 63.5;
+        const latRaw = Math.max(0, 1 - Math.abs(nx) / halfW);
+        let lat = latRaw * latRaw * (3 - 2 * latRaw);
+        lat = Math.pow(lat, 1.7);
+        const lobeL = Math.exp(-Math.pow((nx + lobeSpread) / lobeW, 2));
+        const lobeR = Math.exp(-Math.pow((nx - lobeSpread) / lobeW, 2));
+        const lobe = 0.55 + 0.45 * Math.min(1, lobeL + lobeR);
+        const a = Math.min(1, nearFade * farFade * lat * lobe);
+        const idx = (y * 128 + x) * 4;
+        data[idx] = r;
+        data[idx + 1] = g;
+        data[idx + 2] = b;
+        data[idx + 3] = Math.round(a * 255);
+      }
+    }
+    ctx.putImageData(img, 0, 0);
     return finish(c);
   });
 }
@@ -1958,122 +1975,840 @@ function smooth(a: number, b: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+// ---------------------------------------------------------------------------
+// 3-zone 1024x1024 tri-planar livery atlas helpers (Band A Top, B Side, C Face)
+// ---------------------------------------------------------------------------
+
+const LIVERY_SIZE = 1024;
+const topX = (pz: number): number => 16 + pz * 992;
+const topY = (px: number): number => 16 + px * 352;
+const sideX = (pz: number): number => 16 + pz * 992;
+const sideY = (py: number): number => 752 - py * 336;
+const frontX = (px: number): number => 16 + px * 480;
+const rearX = (px: number): number => 528 + px * 480;
+const faceY = (py: number): number => 1008 - py * 208;
+
+function drawLotusRosette(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  r: number,
+  petalCol: string,
+  innerCol: string,
+  coreCol: string,
+): void {
+  const petals = 10;
+  ctx.save();
+  ctx.translate(cx, cy);
+  // Outer dark ink halo
+  ctx.fillStyle = '#141824';
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 1.06, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Outer teardrop lotus petals
+  for (let i = 0; i < petals; i++) {
+    const a = (i / petals) * Math.PI * 2;
+    ctx.save();
+    ctx.rotate(a);
+    ctx.fillStyle = petalCol;
+    ctx.strokeStyle = '#141824';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(0, -r * 0.28);
+    ctx.quadraticCurveTo(r * 0.28, -r * 0.62, 0, -r * 0.98);
+    ctx.quadraticCurveTo(-r * 0.28, -r * 0.62, 0, -r * 0.28);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(0, -r * 0.72, Math.max(1.3, r * 0.065), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Inner scalloped corolla
+  ctx.fillStyle = innerCol;
+  ctx.strokeStyle = '#141824';
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  for (let i = 0; i < petals; i++) {
+    const a0 = (i / petals) * Math.PI * 2;
+    const aMid = ((i + 0.5) / petals) * Math.PI * 2;
+    const xOuter = Math.cos(aMid) * r * 0.56;
+    const yOuter = Math.sin(aMid) * r * 0.56;
+    const xInner = Math.cos(a0) * r * 0.34;
+    const yInner = Math.sin(a0) * r * 0.34;
+    if (i === 0) ctx.moveTo(xInner, yInner);
+    ctx.quadraticCurveTo(xOuter, yOuter, Math.cos(((i + 1) / petals) * Math.PI * 2) * r * 0.34, Math.sin(((i + 1) / petals) * Math.PI * 2) * r * 0.34);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Gold stamen ring + chamak-patti center mirror dot
+  ctx.fillStyle = coreCol;
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.27, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#141824';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(0, 0, Math.max(2, r * 0.12), 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawChamakPattiRibbon(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  x1: number,
+  y: number,
+  h: number,
+  colors: readonly string[],
+): void {
+  const step = Math.max(12, h * 0.85);
+  const midY = y + h * 0.5;
+  const count = Math.max(1, Math.floor((x1 - x0) / step));
+  const dx = (x1 - x0) / count;
+
+  ctx.save();
+  ctx.fillStyle = '#141824';
+  ctx.fillRect(x0, y, x1 - x0, h);
+  ctx.fillStyle = '#ffbe0b';
+  ctx.fillRect(x0, y, x1 - x0, 2.5);
+  ctx.fillRect(x0, y + h - 2.5, x1 - x0, 2.5);
+
+  for (let i = 0; i < count; i++) {
+    const lx = x0 + i * dx;
+    const cx = lx + dx * 0.5;
+    const c1 = colors[i % colors.length];
+    const c2 = colors[(i + 2) % colors.length];
+
+    // Upper & lower edge triangles
+    ctx.fillStyle = c2;
+    ctx.beginPath();
+    ctx.moveTo(lx + 1, y + 3);
+    ctx.lineTo(lx + dx - 1, y + 3);
+    ctx.lineTo(cx, midY - 1);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(lx + 1, y + h - 3);
+    ctx.lineTo(lx + dx - 1, y + h - 3);
+    ctx.lineTo(cx, midY + 1);
+    ctx.closePath();
+    ctx.fill();
+
+    // Central chamak-patti diamond + mirror dot
+    ctx.fillStyle = c1;
+    ctx.strokeStyle = '#141824';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(cx, y + 4);
+    ctx.lineTo(lx + dx - 1.5, midY);
+    ctx.lineTo(cx, y + h - 4);
+    ctx.lineTo(lx + 1.5, midY);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(cx, midY, Math.max(1.5, h * 0.1), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawMughalArchFrieze(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  x1: number,
+  baseY: number,
+  archW: number,
+  archH: number,
+  fillA: string,
+  fillB: string,
+): void {
+  const count = Math.max(1, Math.round((x1 - x0) / archW));
+  const w = (x1 - x0) / count;
+  ctx.save();
+  for (let i = 0; i < count; i++) {
+    const ax = x0 + i * w;
+    const mid = ax + w * 0.5;
+    ctx.fillStyle = i % 2 === 0 ? fillA : fillB;
+    ctx.strokeStyle = '#ffbe0b';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(ax, baseY);
+    ctx.quadraticCurveTo(ax + w * 0.14, baseY - archH * 0.72, mid, baseY - archH);
+    ctx.quadraticCurveTo(ax + w * 0.86, baseY - archH * 0.72, ax + w, baseY);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = '#141824';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(ax + 3, baseY - 1);
+    ctx.quadraticCurveTo(ax + w * 0.18, baseY - archH * 0.62, mid, baseY - archH * 0.84);
+    ctx.quadraticCurveTo(ax + w * 0.82, baseY - archH * 0.62, ax + w - 3, baseY - 1);
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(mid, baseY - archH * 0.42, Math.max(1.6, archH * 0.12), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawVineScroll(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  x1: number,
+  cy: number,
+  amp: number,
+  leafCol: string,
+  budCol: string,
+): void {
+  const loops = Math.max(2, Math.round((x1 - x0) / 42));
+  const step = (x1 - x0) / loops;
+  ctx.save();
+  ctx.strokeStyle = '#ffbe0b';
+  ctx.lineWidth = 2.6;
+  ctx.beginPath();
+  ctx.moveTo(x0, cy);
+  for (let i = 0; i < loops; i++) {
+    const sx = x0 + i * step;
+    const dir = i % 2 === 0 ? -1 : 1;
+    ctx.quadraticCurveTo(sx + step * 0.5, cy + dir * amp * 1.4, sx + step, cy);
+  }
+  ctx.stroke();
+
+  for (let i = 0; i < loops; i++) {
+    const sx = x0 + i * step;
+    const mx = sx + step * 0.5;
+    const dir = i % 2 === 0 ? -1 : 1;
+    const ly = cy + dir * amp * 0.72;
+    ctx.save();
+    ctx.translate(mx, ly);
+    ctx.rotate(dir * 0.35);
+    ctx.fillStyle = leafCol;
+    ctx.strokeStyle = '#141824';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(-9, 0);
+    ctx.quadraticCurveTo(0, -6, 9, 0);
+    ctx.quadraticCurveTo(0, 6, -9, 0);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.fillStyle = budCol;
+    ctx.beginPath();
+    ctx.arc(mx, cy - dir * amp * 0.45, 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawCrescentMedallion(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number): void {
+  ctx.save();
+  ctx.translate(cx, cy);
+  // Outer scalloped bezel
+  ctx.fillStyle = '#ffbe0b';
+  ctx.strokeStyle = '#141824';
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Radial sunburst ticks
+  for (let i = 0; i < 16; i++) {
+    const a = (i / 16) * Math.PI * 2;
+    ctx.strokeStyle = i % 2 === 0 ? '#ff006e' : '#06d6a0';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * r * 0.74, Math.sin(a) * r * 0.74);
+    ctx.lineTo(Math.cos(a) * r * 0.94, Math.sin(a) * r * 0.94);
+    ctx.stroke();
+  }
+
+  // Deep indigo interior
+  ctx.fillStyle = '#0f2744';
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.72, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#06d6a0';
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
+
+  // Upright crescent + 5-point star
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(-r * 0.04, 0, r * 0.4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#0f2744';
+  ctx.beginPath();
+  ctx.arc(r * 0.1, -r * 0.04, r * 0.32, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#ffbe0b';
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+    const rad = i % 2 === 0 ? r * 0.17 : r * 0.075;
+    const sx = r * 0.22 + Math.cos(a) * rad;
+    const sy = -r * 0.12 + Math.sin(a) * rad;
+    if (i === 0) ctx.moveTo(sx, sy);
+    else ctx.lineTo(sx, sy);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawPolygon(
+  ctx: CanvasRenderingContext2D,
+  pts: readonly (readonly [number, number])[],
+  fill?: string,
+  stroke?: string,
+  lineWidth = 2,
+): void {
+  ctx.beginPath();
+  pts.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+  ctx.closePath();
+  if (fill) {
+    ctx.fillStyle = fill;
+    ctx.fill();
+  }
+  if (stroke) {
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = lineWidth;
+    ctx.stroke();
+  }
+}
+
 /**
- * 2-band UV livery texture for player vehicle paint meshes:
- *   - Upper half (y 0..128, v 0.5..1.0): roof, hood, front, rear
- *   - Lower half (y 128..256, v 0.0..0.5): left & right side panels
+ * High-resolution 1024×1024 3-zone tri-planar livery atlas for player vehicles:
+ *   - Band A (y 16..368): Top / Hood / Roof
+ *   - Band B (y 416..752): Left & Right Body Sides
+ *   - Band C (y 800..1008): Front Nose (x 16..496) & Rear Tailgate (x 528..1008)
  */
 export function vehicleLiveryTexture(livery: Exclude<LiveryId, 'none'>, baseHex: number): THREE.Texture {
   const hexKey = baseHex.toString(16).padStart(6, '0');
-  return cached(`livery:${livery}:${hexKey}`, () => {
-    const [c, ctx] = canvas(256, 256);
+  return cached(`livery_v2:${livery}:${hexKey}`, () => {
+    const [c, ctx] = canvas(LIVERY_SIZE, LIVERY_SIZE);
     const baseCol = `#${hexKey}`;
     const r = (baseHex >> 16) & 255;
     const g = (baseHex >> 8) & 255;
     const b = baseHex & 255;
     const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-    const ink = lum > 0.55 ? '#0f172a' : '#f8fafc';
-    const pop = lum > 0.55 ? '#ff2d6f' : '#ffc61a';
+    const ink = lum > 0.52 ? '#111827' : '#f8fafc';
+    const inkRim = lum > 0.52 ? 'rgba(0,0,0,0.28)' : 'rgba(15,23,42,0.55)';
+    const pop =
+      lum > 0.52
+        ? '#e11d48'
+        : r > g + 60 && r > b + 60
+          ? '#ffd166'
+          : '#ffbe0b';
 
+    // Fill entire canvas (including 16px safety gutters) with hero vehicle paint.
     ctx.fillStyle = baseCol;
-    ctx.fillRect(0, 0, 256, 256);
+    ctx.fillRect(0, 0, LIVERY_SIZE, LIVERY_SIZE);
+
+    const clipBand = (x: number, y: number, w: number, h: number, fn: () => void): void => {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(x, y, w, h);
+      ctx.clip();
+      fn();
+      ctx.restore();
+    };
 
     if (livery === 'taxi-check') {
-      // Subtle hood emblem stripe + bold 2-row checkerboard taxi beltline on sides
-      ctx.fillStyle = ink;
-      ctx.fillRect(118, 0, 20, 128);
-      ctx.fillStyle = pop;
-      ctx.fillRect(113, 0, 5, 128);
-      ctx.fillRect(138, 0, 5, 128);
-
-      const cell = 14;
-      const y0 = 172;
-      ctx.fillStyle = '#ffc61a';
-      ctx.fillRect(0, y0 - 4, 256, 4);
-      ctx.fillRect(0, y0 + cell * 2, 256, 4);
-      for (let row = 0; row < 2; row++) {
-        for (let col = 0; col < Math.ceil(256 / cell); col++) {
-          ctx.fillStyle = (row + col) % 2 === 0 ? '#111827' : '#ffffff';
-          ctx.fillRect(col * cell, y0 + row * cell, cell, cell);
+      // ---- Band A: Top / Hood / Roof ----
+      clipBand(16, 16, 992, 352, () => {
+        // Tapered twin hood accent pins near front nose (pz 0.05..0.28)
+        for (const sign of [-1, 1]) {
+          const yOuter = topY(0.5 + sign * 0.11);
+          const yInner = topY(0.5 + sign * 0.082);
+          drawPolygon(
+            ctx,
+            [
+              [topX(0.05), yOuter],
+              [topX(0.28), topY(0.5 + sign * 0.14)],
+              [topX(0.28), topY(0.5 + sign * 0.12)],
+              [topX(0.05), yInner],
+            ],
+            '#141824',
+          );
+          ctx.fillStyle = '#f5b700';
+          ctx.fillRect(topX(0.05), Math.min(yOuter, yInner) - 2, topX(0.28) - topX(0.05), 2);
         }
-      }
+
+        // Sleek chamfered black roof contrast panel framed by double amber pinstripe
+        const rx0 = topX(0.36);
+        const rx1 = topX(0.83);
+        const ry0 = topY(0.14);
+        const ry1 = topY(0.86);
+        const ch = 18;
+        drawPolygon(
+          ctx,
+          [
+            [rx0 + ch, ry0],
+            [rx1 - ch, ry0],
+            [rx1, ry0 + ch],
+            [rx1, ry1 - ch],
+            [rx1 - ch, ry1],
+            [rx0 + ch, ry1],
+            [rx0, ry1 - ch],
+            [rx0, ry0 + ch],
+          ],
+          '#141824',
+          '#f5b700',
+          4,
+        );
+        ctx.strokeStyle = 'rgba(245, 183, 0, 0.45)';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(rx0 + 18, ry0 + 14, rx1 - rx0 - 36, ry1 - ry0 - 28);
+      });
+
+      // ---- Band B: Left & Right Sides ----
+      clipBand(16, 416, 992, 336, () => {
+        // Lower rocker skirt trim + gold hairline
+        const skirtTop = sideY(0.13);
+        ctx.fillStyle = '#141824';
+        ctx.fillRect(16, skirtTop, 992, 752 - skirtTop);
+        ctx.fillStyle = '#f5b700';
+        ctx.fillRect(16, skirtTop - 3, 992, 3);
+
+        // Crisp 2-row square-tile Saddar taxi checkerboard beltline
+        const checkTop = sideY(0.45);
+        const checkBot = sideY(0.34);
+        const cell = (checkBot - checkTop) * 0.5;
+        const xStart = sideX(0.02);
+        const xEnd = sideX(0.98);
+        ctx.fillStyle = '#141824';
+        ctx.fillRect(xStart, checkTop - 7, xEnd - xStart, checkBot - checkTop + 14);
+        ctx.fillStyle = '#f5b700';
+        ctx.fillRect(xStart, checkTop - 4, xEnd - xStart, 3);
+        ctx.fillRect(xStart, checkBot + 1, xEnd - xStart, 3);
+
+        const cols = Math.ceil((xEnd - xStart) / cell);
+        for (let row = 0; row < 2; row++) {
+          for (let col = 0; col < cols; col++) {
+            const tx = xStart + col * cell;
+            const tw = Math.min(cell, xEnd - tx);
+            const ty = checkTop + row * cell;
+            ctx.fillStyle = (row + col) % 2 === 0 ? '#111827' : '#f8fafc';
+            ctx.fillRect(tx, ty, tw, cell);
+            ctx.strokeStyle = 'rgba(17,24,39,0.22)';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(tx, ty, tw, cell);
+          }
+        }
+
+        // Circular gold-rimmed Saddar Cab door crest
+        const ex = sideX(0.45);
+        const ey = sideY(0.24);
+        ctx.fillStyle = '#141824';
+        ctx.strokeStyle = '#f5b700';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(ex, ey, 25, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#f5b700';
+        ctx.beginPath();
+        ctx.arc(ex - 2, ey, 11, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#141824';
+        ctx.beginPath();
+        ctx.arc(ex + 3, ey - 1, 9, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#f8fafc';
+        ctx.beginPath();
+        ctx.arc(ex + 6, ey - 3, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      });
+
+      // ---- Band C: Front Nose & Rear Tailgate ----
+      const drawTaxiFace = (fnX: (px: number) => number, xMin: number): void => {
+        clipBand(xMin, 800, 480, 208, () => {
+          const valY = faceY(0.13);
+          ctx.fillStyle = '#141824';
+          ctx.fillRect(xMin, valY, 480, 1008 - valY);
+          ctx.fillStyle = '#f5b700';
+          ctx.fillRect(xMin, valY - 3, 480, 3);
+
+          const rx0 = fnX(0.16);
+          const rx1 = fnX(0.84);
+          const ry0 = faceY(0.23);
+          const ry1 = faceY(0.15);
+          const cell = ry1 - ry0;
+          ctx.fillStyle = '#141824';
+          ctx.fillRect(rx0 - 3, ry0 - 3, rx1 - rx0 + 6, cell + 6);
+          const cols = Math.ceil((rx1 - rx0) / cell);
+          for (let col = 0; col < cols; col++) {
+            const tx = rx0 + col * cell;
+            ctx.fillStyle = col % 2 === 0 ? '#111827' : '#f8fafc';
+            ctx.fillRect(tx, ry0, Math.min(cell, rx1 - tx), cell);
+          }
+        });
+      };
+      drawTaxiFace(frontX, 16);
+      drawTaxiFace(rearX, 528);
     } else if (livery === 'street-stripe') {
-      // Bold twin Over-The-Top racing stripes + crisp rocker panel side stripe
-      ctx.fillStyle = ink;
-      ctx.fillRect(98, 0, 20, 128);
-      ctx.fillRect(138, 0, 20, 128);
-      ctx.fillStyle = pop;
-      ctx.fillRect(90, 0, 5, 128);
-      ctx.fillRect(161, 0, 5, 128);
+      const drawTwinTopStripes = (yOffsetPx: number, widthPx: number, x0: number, x1: number, vertical: boolean): void => {
+        if (!vertical) {
+          // Top band runs along X axis (front->rear) at symmetric Y offsets around topY(0.5)
+          const cy = topY(0.5);
+          for (const sign of [-1, 1]) {
+            const sy = cy + sign * yOffsetPx - widthPx * 0.5;
+            ctx.fillStyle = inkRim;
+            ctx.fillRect(x0, sy - 1.5, x1 - x0, widthPx + 3);
+            ctx.fillStyle = ink;
+            ctx.fillRect(x0, sy, x1 - x0, widthPx);
 
-      ctx.fillStyle = ink;
-      ctx.fillRect(0, 198, 256, 20);
-      ctx.fillStyle = pop;
-      ctx.fillRect(0, 192, 256, 4);
-      ctx.fillRect(0, 220, 256, 4);
-      ctx.fillStyle = ink;
-      for (let x = 24; x < 240; x += 48) {
-        ctx.beginPath();
-        ctx.moveTo(x, 188);
-        ctx.lineTo(x + 14, 188);
-        ctx.lineTo(x + 2, 166);
-        ctx.lineTo(x - 12, 166);
-        ctx.closePath();
-        ctx.fill();
-      }
+            // Subtle carbon-weave diagonal shimmer inside stripe
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(x0, sy, x1 - x0, widthPx);
+            ctx.clip();
+            ctx.strokeStyle = lum > 0.52 ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.14)';
+            ctx.lineWidth = 2;
+            for (let hx = x0 - widthPx; hx < x1 + widthPx; hx += 10) {
+              ctx.beginPath();
+              ctx.moveTo(hx, sy + widthPx);
+              ctx.lineTo(hx + widthPx, sy);
+              ctx.stroke();
+            }
+            ctx.restore();
+
+            // Outer razor-sharp accent pinstripe
+            const py = cy + sign * (yOffsetPx + widthPx * 0.5 + 8) - 2.5;
+            ctx.fillStyle = pop;
+            ctx.fillRect(x0, py, x1 - x0, 5);
+          }
+        }
+      };
+
+      // ---- Band A: Top / Hood / Roof ----
+      clipBand(16, 16, 992, 352, () => {
+        // Center distance: px span 352px -> 0.084 * 352 ≈ 29.5px offset, width ~34px
+        drawTwinTopStripes(31, 34, 16, 1008, false);
+      });
+
+      // ---- Band B: Left & Right Sides ----
+      clipBand(16, 416, 992, 336, () => {
+        const bandTop = sideY(0.22);
+        const bandBot = sideY(0.08);
+        const gapStart = sideX(0.18);
+        const gapEnd = sideX(0.31);
+        const tailStart = sideX(0.77);
+
+        // Front bumper lead-in + main door rocker stripe
+        for (const [sx0, sx1] of [
+          [sideX(0.02), gapStart],
+          [gapEnd, tailStart],
+        ]) {
+          ctx.fillStyle = inkRim;
+          ctx.fillRect(sx0, bandTop - 2, sx1 - sx0, bandBot - bandTop + 4);
+          ctx.fillStyle = ink;
+          ctx.fillRect(sx0, bandTop, sx1 - sx0, bandBot - bandTop);
+          ctx.fillStyle = pop;
+          ctx.fillRect(sx0, bandTop - 7, sx1 - sx0, 4.5);
+          ctx.fillRect(sx0, bandBot + 2.5, sx1 - sx0, 4.5);
+        }
+
+        // Three slanted motorsport slashes behind front wheel arch (///)
+        for (let k = 0; k < 3; k++) {
+          const sx = gapStart + 14 + k * 34;
+          drawPolygon(
+            ctx,
+            [
+              [sx, bandBot],
+              [sx + 20, bandBot],
+              [sx + 38, bandTop],
+              [sx + 18, bandTop],
+            ],
+            k === 1 ? pop : ink,
+            inkRim,
+            1.5,
+          );
+        }
+
+        // Rear-quarter diagonal kick-up wedge
+        drawPolygon(
+          ctx,
+          [
+            [tailStart, bandBot],
+            [tailStart + 72, bandBot],
+            [sideX(0.95), sideY(0.36)],
+            [sideX(0.89), sideY(0.36)],
+          ],
+          ink,
+        );
+        drawPolygon(
+          ctx,
+          [
+            [tailStart + 76, bandBot],
+            [tailStart + 92, bandBot],
+            [sideX(0.97), sideY(0.36)],
+            [sideX(0.956), sideY(0.36)],
+          ],
+          pop,
+        );
+
+        // Crisp symmetric GT diamond crest centered on door (keeps pillars & mirrors clean paint)
+        const gx = sideX(0.47);
+        const gy = sideY(0.34);
+        drawPolygon(
+          ctx,
+          [
+            [gx - 34, gy],
+            [gx - 18, gy - 17],
+            [gx + 18, gy - 17],
+            [gx + 34, gy],
+            [gx + 18, gy + 17],
+            [gx - 18, gy + 17],
+          ],
+          ink,
+          pop,
+          3.5,
+        );
+        ctx.fillStyle = pop;
+        ctx.fillRect(gx - 16, gy - 4, 32, 8);
+        ctx.fillStyle = ink;
+        ctx.fillRect(gx - 6, gy - 4, 12, 8);
+      });
+
+      // ---- Band C: Front & Rear aligned twin stripes + lower splitter lip ----
+      const drawStripeFace = (fnX: (px: number) => number, xMin: number): void => {
+        clipBand(xMin, 800, 480, 208, () => {
+          const cx = fnX(0.5);
+          // Proportionally match Top band offset: top span=352, face span=480 -> scale by 480/352 ≈ 1.364
+          const scale = 480 / 352;
+          const off = 31 * scale;
+          const w = 34 * scale;
+          const pinOff = (31 + 17 + 8) * scale;
+          for (const sign of [-1, 1]) {
+            const sx = cx + sign * off - w * 0.5;
+            ctx.fillStyle = inkRim;
+            ctx.fillRect(sx - 2, 800, w + 4, 208);
+            ctx.fillStyle = ink;
+            ctx.fillRect(sx, 800, w, 208);
+            ctx.fillStyle = pop;
+            ctx.fillRect(cx + sign * pinOff - 3, 800, 6, 208);
+          }
+
+          const splY = faceY(0.11);
+          ctx.fillStyle = '#0f172a';
+          ctx.fillRect(xMin, splY, 480, 1008 - splY);
+          ctx.fillStyle = pop;
+          ctx.fillRect(xMin, splY - 3, 480, 3);
+        });
+      };
+      drawStripeFace(frontX, 16);
+      drawStripeFace(rearX, 528);
     } else if (livery === 'truck-art') {
-      // Karachi Bedford / Chameli truck art: vibrant panels, scalloped arches & diamond rosettes
-      const pal = ['#ff006e', '#ffbe0b', '#06d6a0', '#ffffff', '#1d3557', '#fb5607'];
-      // Upper band: decorative border + diamond medallion
-      ctx.strokeStyle = '#ffbe0b';
-      ctx.lineWidth = 6;
-      ctx.strokeRect(8, 8, 240, 112);
-      ctx.strokeStyle = '#06d6a0';
-      ctx.lineWidth = 3;
-      ctx.strokeRect(16, 16, 224, 96);
-      for (let i = 0; i < 6; i++) {
-        ctx.fillStyle = pal[i % pal.length];
-        ctx.beginPath();
-        ctx.arc(36 + i * 36, 26, 8, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.fillStyle = '#ff006e';
-      ctx.beginPath();
-      ctx.moveTo(128, 30);
-      ctx.lineTo(170, 66);
-      ctx.lineTo(128, 102);
-      ctx.lineTo(86, 66);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = '#ffbe0b';
-      ctx.beginPath();
-      ctx.arc(128, 66, 14, 0, Math.PI * 2);
-      ctx.fill();
+      const chamakColors = ['#ff006e', '#ffbe0b', '#06d6a0', '#ffffff', '#3a86ff', '#fb5607'];
 
-      // Lower band: festive scalloped arch trim + rosette gallery along the sides
-      ctx.fillStyle = '#1d3557';
-      ctx.fillRect(0, 164, 256, 66);
-      ctx.fillStyle = '#ffbe0b';
-      ctx.fillRect(0, 160, 256, 5);
-      ctx.fillRect(0, 229, 256, 5);
-      for (let x = 16; x < 256; x += 32) {
-        const idx = Math.floor(x / 32);
-        ctx.fillStyle = pal[idx % pal.length];
+      // ---- Band A: Top / Hood / Roof ----
+      clipBand(16, 16, 992, 352, () => {
+        // Symmetrical Mughal diamond-lotus hood crest tapering toward front nose (pz 0.08..0.30)
+        const hcx = topX(0.19);
+        const hcy = topY(0.5);
+        drawPolygon(
+          ctx,
+          [
+            [topX(0.08), hcy],
+            [hcx, hcy - 54],
+            [topX(0.30), hcy],
+            [hcx, hcy + 54],
+          ],
+          '#132238',
+          '#ffbe0b',
+          4,
+        );
+        ctx.strokeStyle = '#06d6a0';
+        ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.arc(x, 197, 13, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#ffffff';
-        ctx.beginPath();
-        ctx.arc(x, 197, 6, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#ff006e';
-        ctx.beginPath();
-        ctx.arc(x, 152, 7, 0, Math.PI);
-        ctx.fill();
-      }
+        ctx.moveTo(topX(0.11), hcy);
+        ctx.lineTo(hcx, hcy - 40);
+        ctx.lineTo(topX(0.27), hcy);
+        ctx.lineTo(hcx, hcy + 40);
+        ctx.closePath();
+        ctx.stroke();
+
+        // Pointed emerald leaf wings extending forward and aft along hood center
+        for (const dir of [-1, 1]) {
+          ctx.fillStyle = '#06d6a0';
+          ctx.strokeStyle = '#141824';
+          ctx.lineWidth = 1.6;
+          for (const side of [-1, 1]) {
+            ctx.beginPath();
+            ctx.moveTo(hcx + dir * 24, hcy + side * 12);
+            ctx.quadraticCurveTo(hcx + dir * 64, hcy + side * 34, hcx + dir * 88, hcy + side * 4);
+            ctx.quadraticCurveTo(hcx + dir * 56, hcy + side * 6, hcx + dir * 24, hcy + side * 12);
+            ctx.fill();
+            ctx.stroke();
+          }
+        }
+        drawLotusRosette(ctx, hcx, hcy, 34, '#ff006e', '#06d6a0', '#ffbe0b');
+
+        // Ornate roof crown panel (pz 0.39..0.82, px 0.17..0.83) leaving outer paint clean
+        const rx0 = topX(0.39);
+        const rx1 = topX(0.82);
+        const ry0 = topY(0.17);
+        const ry1 = topY(0.83);
+        const rw = rx1 - rx0;
+        const rh = ry1 - ry0;
+        drawPolygon(
+          ctx,
+          [
+            [rx0 + 22, ry0],
+            [rx1 - 22, ry0],
+            [rx1, ry0 + 22],
+            [rx1, ry1 - 22],
+            [rx1 - 22, ry1],
+            [rx0 + 22, ry1],
+            [rx0, ry1 - 22],
+            [rx0, ry0 + 22],
+          ],
+          '#132238',
+          '#ffbe0b',
+          5,
+        );
+        ctx.strokeStyle = '#06d6a0';
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(rx0 + 18, ry0 + 14, rw - 36, rh - 28);
+
+        // Chamak-patti strips fore & aft on roof frame
+        drawChamakPattiRibbon(ctx, rx0 + 28, rx1 - 28, ry0 + 20, 18, chamakColors);
+        drawChamakPattiRibbon(ctx, rx0 + 28, rx1 - 28, ry1 - 38, 18, chamakColors);
+
+        // Centered crescent medallion flanked by twin rosettes & floral vines
+        const rcx = (rx0 + rx1) * 0.5;
+        const rcy = (ry0 + ry1) * 0.5;
+        drawVineScroll(ctx, rx0 + 36, rcx - 48, rcy, 12, '#06d6a0', '#ff006e');
+        drawVineScroll(ctx, rcx + 48, rx1 - 36, rcy, 12, '#06d6a0', '#ff006e');
+        drawCrescentMedallion(ctx, rcx, rcy, 44);
+        drawLotusRosette(ctx, rx0 + 62, rcy, 25, '#fb5607', '#ffbe0b', '#06d6a0');
+        drawLotusRosette(ctx, rx1 - 62, rcy, 25, '#fb5607', '#ffbe0b', '#06d6a0');
+      });
+
+      // ---- Band B: Left & Right Sides ----
+      clipBand(16, 416, 992, 336, () => {
+        // 1. Lower rocker chamak-patti reflective diamond ribbon (py 0.04..0.15)
+        const rTop = sideY(0.15);
+        const rBot = sideY(0.04);
+        drawChamakPattiRibbon(ctx, sideX(0.04), sideX(0.96), rTop, rBot - rTop, chamakColors);
+
+        // 2. Sculpted royal-indigo side gallery panel (pz 0.13..0.89, py 0.19..0.44)
+        const gx0 = sideX(0.13);
+        const gx1 = sideX(0.89);
+        const gyTop = sideY(0.44);
+        const gyBot = sideY(0.19);
+        const ch = 16;
+
+        // Mughal scalloped arch crown along top border of gallery
+        drawMughalArchFrieze(ctx, gx0 + 20, gx1 - 20, gyTop + 2, 42, 22, '#ff006e', '#06d6a0');
+
+        drawPolygon(
+          ctx,
+          [
+            [gx0 + ch, gyTop],
+            [gx1 - ch, gyTop],
+            [gx1, gyTop + ch],
+            [gx1, gyBot - ch],
+            [gx1 - ch, gyBot],
+            [gx0 + ch, gyBot],
+            [gx0, gyBot - ch],
+            [gx0, gyTop + ch],
+          ],
+          '#132238',
+          '#ffbe0b',
+          4.5,
+        );
+        ctx.strokeStyle = '#06d6a0';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(gx0 + 18, gyTop + 8, gx1 - gx0 - 36, gyBot - gyTop - 16);
+
+        const gcx = (gx0 + gx1) * 0.5;
+        const gcy = (gyTop + gyBot) * 0.5;
+        drawVineScroll(ctx, gx0 + 32, gcx - 42, gcy, 11, '#06d6a0', '#ff006e');
+        drawVineScroll(ctx, gcx + 42, gx1 - 32, gcy, 11, '#06d6a0', '#ff006e');
+
+        drawCrescentMedallion(ctx, gcx, gcy, 31);
+        drawLotusRosette(ctx, sideX(0.25), gcy, 25, '#ff006e', '#ffbe0b', '#06d6a0');
+        drawLotusRosette(ctx, sideX(0.77), gcy, 25, '#ff006e', '#ffbe0b', '#06d6a0');
+
+        // 3. Delicate gold + turquoise shoulder pinstripe at py = 0.54 (pillars & mirrors stay clean paint)
+        const beltY = sideY(0.54);
+        ctx.fillStyle = '#141824';
+        ctx.fillRect(sideX(0.06), beltY - 3, sideX(0.94) - sideX(0.06), 7);
+        ctx.fillStyle = '#ffbe0b';
+        ctx.fillRect(sideX(0.06), beltY - 1.5, sideX(0.94) - sideX(0.06), 3);
+        ctx.fillStyle = '#06d6a0';
+        ctx.fillRect(sideX(0.10), beltY + 3, sideX(0.90) - sideX(0.10), 2);
+      });
+
+      // ---- Band C: Front Nose & Rear Tailgate ----
+      clipBand(16, 800, 480, 208, () => {
+        const y0 = faceY(0.16);
+        const y1 = faceY(0.05);
+        drawChamakPattiRibbon(ctx, frontX(0.14), frontX(0.86), y0, y1 - y0, chamakColors);
+        drawLotusRosette(ctx, frontX(0.5), faceY(0.36), 24, '#ff006e', '#ffbe0b', '#06d6a0');
+      });
+
+      clipBand(528, 800, 480, 208, () => {
+        const y0 = faceY(0.16);
+        const y1 = faceY(0.05);
+        drawChamakPattiRibbon(ctx, rearX(0.10), rearX(0.90), y0, y1 - y0, chamakColors);
+
+        // Ornate Mughal-arched rear tailgate panel centered for chase cam
+        const rx0 = rearX(0.20);
+        const rx1 = rearX(0.80);
+        const ryTop = faceY(0.58);
+        const ryBot = faceY(0.24);
+        drawMughalArchFrieze(ctx, rx0 + 18, rx1 - 18, ryTop + 2, 48, 22, '#ff006e', '#06d6a0');
+        drawPolygon(
+          ctx,
+          [
+            [rx0 + 14, ryTop],
+            [rx1 - 14, ryTop],
+            [rx1, ryTop + 14],
+            [rx1, ryBot - 14],
+            [rx1 - 14, ryBot],
+            [rx0 + 14, ryBot],
+            [rx0, ryBot - 14],
+            [rx0, ryTop + 14],
+          ],
+          '#132238',
+          '#ffbe0b',
+          4,
+        );
+        const rcx = rearX(0.5);
+        const rcy = (ryTop + ryBot) * 0.5;
+        drawVineScroll(ctx, rx0 + 18, rcx - 32, rcy, 8, '#06d6a0', '#ffbe0b');
+        drawVineScroll(ctx, rcx + 32, rx1 - 18, rcy, 8, '#06d6a0', '#ffbe0b');
+        drawLotusRosette(ctx, rcx, rcy, 27, '#ff006e', '#06d6a0', '#ffbe0b');
+      });
     }
 
-    return finish(c);
+    return finish(c, false, 8);
   });
 }
 
