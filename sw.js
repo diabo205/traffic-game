@@ -1,5 +1,5 @@
 /* Karachi Traffic 3D Offline Service Worker */
-const CACHE = 'kt3d-v-44012751';
+const CACHE = 'kt3d-v-adce8952';
 const PRECACHE = [
   "./",
   "./index.html",
@@ -16,23 +16,23 @@ const PRECACHE = [
   "./models/cart.glb",
   "./models/car.glb",
   "./models/truck.glb",
-  "./assets/CityScenery-Bd0SE6_T.js",
-  "./assets/CityWorld-4al9IerB.js",
-  "./assets/Environment-DEwQC7au.js",
+  "./assets/CityScenery-Blpmj1vJ.js",
+  "./assets/CityWorld-CAHdNGDD.js",
+  "./assets/Environment-CWH67jeL.js",
   "./assets/FareVisuals-j9ALdwMF.js",
-  "./assets/Landmarks-BP-IdhQs.js",
+  "./assets/Landmarks-BCpD8N7u.js",
   "./assets/PropVisuals-C_4KYBqU.js",
   "./assets/Props-BPmUbl-s.js",
-  "./assets/TrafficManager-BgpDq9Mv.js",
-  "./assets/World-BX83pDVw.js",
+  "./assets/TrafficManager-aPXpMq3d.js",
+  "./assets/World-CWomqG-p.js",
   "./assets/barlow-condensed-latin-600-normal-BN11TKSn.woff2",
   "./assets/barlow-condensed-latin-700-normal-B9NQhHK3.woff2",
   "./assets/barlow-condensed-latin-800-italic-BaEn-VSx.woff2",
   "./assets/barlow-condensed-latin-800-normal-jAD-BpyZ.woff2",
   "./assets/barlow-condensed-latin-900-italic-CNr-ajSH.woff2",
   "./assets/cityMap-VsMGdIq4.js",
-  "./assets/index-DnM52G3F.js",
-  "./assets/index-WGjFLn_s.css",
+  "./assets/index-B0x0gZZF.js",
+  "./assets/index-RZg7-6_Y.css",
   "./assets/rng-DNxfwzzg.js",
   "./assets/strip-DIsJY7sp.js",
   "./assets/three-DbnsSDk-.js"
