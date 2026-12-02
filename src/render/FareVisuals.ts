@@ -79,7 +79,7 @@ export class FareVisuals {
     new THREE.Vector3(0, 0, 0),
   );
 
-  constructor() {
+  constructor(shadow = false) {
     this.dummy.rotation.order = 'YXZ';
     this.localArm.rotation.order = 'YXZ';
     this.localFriend.rotation.order = 'YXZ';
@@ -96,7 +96,7 @@ export class FareVisuals {
     this.bodyBatch.sortObjects = false;
     this.bodyBatch.frustumCulled = false;
     this.bodyBatch.perObjectFrustumCulled = true;
-    this.bodyBatch.castShadow = false;
+    this.bodyBatch.castShadow = shadow;
     for (let v = 0; v < geos.length; v++) {
       this.bodyBatch.addGeometry(geos[v]);
       geos[v].dispose();

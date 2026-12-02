@@ -253,7 +253,7 @@ export class NpcTrafficBatch {
   private shadowDirty = true;
   private poolDirty = true;
 
-  constructor(factory: VehicleFactory) {
+  constructor(factory: VehicleFactory, lowSpec = false) {
     // 1. Build 1024x1024 shelf-packed NPC art atlas (flipY=false matches glTF UVs).
     const atlasW = 1024;
     const atlasH = 1024;
@@ -444,7 +444,7 @@ export class NpcTrafficBatch {
     this.bodyBatch.sortObjects = false;
     this.bodyBatch.frustumCulled = false;
     this.bodyBatch.perObjectFrustumCulled = true;
-    this.bodyBatch.castShadow = false;
+    this.bodyBatch.castShadow = !lowSpec;
     this.bodyBatch.receiveShadow = true;
     for (const g of bodyGeos) {
       this.bodyBatch.addGeometry(g);

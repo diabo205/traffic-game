@@ -263,8 +263,9 @@ export class CityTraffic {
       if (along < 2 || along > 38 || lat > 4.5) continue;
       // Only traffic going our way can sensibly pull over for us.
       if (Math.cos(n.heading - player.heading) < 0.5) continue;
-      n.yieldTime = 2.8;
-      n.honkCooldown = 5;
+      const tierYield = n.kind === 'bike' || n.kind === 'rickshaw' ? 2.2 : n.kind === 'car' ? 2.6 : 2.8;
+      n.yieldTime = tierYield;
+      n.honkCooldown = n.kind === 'bike' || n.kind === 'rickshaw' ? 3.5 : 5;
       this.honked++;
       if (n.kind === 'cart') {
         // Hand carts hug the outer kerb rather than swinging across lanes.
@@ -502,7 +503,7 @@ export class CityTraffic {
       n.speed = clamp(n.speed + idmAccel * dt, 0, target);
       if (stopGap <= 0.4) n.speed = 0;
       n.brakeLights = n.speed < prevSpeed - spec.accel * dt * 0.2 || n.speed < 0.3;
-      n.hazardLights = n.waitTime >= MAX_WAIT;
+      n.hazardLights = n.waitTime >= MAX_WAIT || (n.yieldTime > 0 && (n.kind === 'minibus' || n.kind === 'truck'));
       const ds = n.speed * dt;
 
       if (!n.path) {
@@ -542,7 +543,9 @@ export class CityTraffic {
           const room = l.hw - offT - spec.hw - (n.kind === 'cart' ? 0.08 : 0.2);
           offT += Math.max(0, Math.min(1.3, room));
         }
-        const latRateCap = n.yieldTime > 0 ? Math.max(spec.latSpeed, n.kind === 'cart' ? 1.1 : 1.8) : spec.latSpeed;
+        const yieldCap =
+          n.kind === 'cart' ? 1.1 : n.kind === 'bike' || n.kind === 'rickshaw' ? 2.6 : 1.8;
+        const latRateCap = n.yieldTime > 0 ? Math.max(spec.latSpeed, yieldCap) : spec.latSpeed;
         const before = n.lat;
         n.lat = approach(n.lat, offT, latRateCap * dt);
         const latRate = (n.lat - before) / dt;

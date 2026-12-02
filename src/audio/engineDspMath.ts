@@ -387,81 +387,11 @@ export const HORN_SEQUENCES: Readonly<Record<HornId, HornSequenceDef>> = {
   },
 };
 
-export type RadioStationId = 'dhol' | 'lyari' | 'clifton' | 'off';
-
-export const RADIO_STATION_ORDER: readonly RadioStationId[] = ['dhol', 'lyari', 'clifton', 'off'] as const;
-
-export interface RadioStationMeta {
-  readonly id: RadioStationId;
-  readonly label: string;
-  readonly hudLabel: string;
-  readonly toastLabel: string;
-  readonly baseBpm: number;
-  readonly maxFeverBpm: number;
-  readonly rhythm: readonly number[];
-  readonly melody: readonly number[];
-}
-
-export const RADIO_STATIONS: Readonly<Record<RadioStationId, RadioStationMeta>> = {
-  dhol: {
-    id: 'dhol',
-    label: 'Karachi Dhol FM',
-    hudLabel: 'FM 101 DHOL',
-    toastLabel: 'FM 101 · DHOL FM',
-    baseBpm: 126,
-    maxFeverBpm: 140,
-    // 1 = Dha (bayan + slap), 2 = Dhin (bayan), 3 = Ta/Na (rim), 4 = Tin (soft rim), 0 = rest.
-    rhythm: [1, 0, 4, 3, 2, 0, 3, 4, 1, 3, 0, 2, 3, 0, 4, 3],
-    // Sindhi/Karachi Benjo folk melody in D Mixolydian (0 = sustain/rest).
-    melody: [
-      293.66, 0, 329.63, 369.99, 392.0, 0, 440.0, 392.0,
-      369.99, 329.63, 293.66, 0, 261.63, 293.66, 329.63, 0,
-      392.0, 0, 440.0, 523.25, 493.88, 440.0, 392.0, 369.99,
-      329.63, 369.99, 329.63, 293.66, 261.63, 293.66, 293.66, 0,
-    ],
-  },
-  lyari: {
-    id: 'lyari',
-    label: 'Lyari Street Beats FM',
-    hudLabel: 'FM 104 LYARI',
-    toastLabel: 'FM 104 · LYARI BEATS',
-    baseBpm: 112,
-    maxFeverBpm: 126,
-    // 1 = 808 kick, 2 = snare crack, 3 = kick+hat, 4 = crisp closed hat, 0 = rest.
-    rhythm: [1, 4, 4, 3, 2, 4, 1, 4, 1, 4, 3, 4, 2, 4, 3, 2],
-    // E Bhairavi / Phrygian coastal street bass + synth stab line.
-    melody: [
-      82.41, 0, 87.31, 0, 98.0, 0, 110.0, 87.31,
-      82.41, 0, 82.41, 110.0, 123.47, 110.0, 98.0, 87.31,
-      82.41, 0, 164.81, 0, 174.61, 164.81, 130.81, 123.47,
-      110.0, 0, 98.0, 87.31, 82.41, 0, 73.42, 0,
-    ],
-  },
-  clifton: {
-    id: 'clifton',
-    label: 'Clifton Night Cruise FM',
-    hudLabel: 'FM 98 CLIFTON',
-    toastLabel: 'FM 98 · CLIFTON NIGHTS',
-    baseBpm: 102,
-    maxFeverBpm: 114,
-    // 1 = soft thump kick, 2 = mellow rim/clap, 3 = tabla tap, 4 = breeze hat.
-    rhythm: [1, 4, 3, 4, 2, 4, 3, 4, 1, 4, 1, 3, 2, 4, 3, 4],
-    // A minor dreamy nocturnal synthwave arp.
-    melody: [
-      220.0, 261.63, 329.63, 440.0, 392.0, 329.63, 261.63, 220.0,
-      174.61, 220.0, 261.63, 349.23, 329.63, 261.63, 220.0, 174.61,
-      196.0, 246.94, 293.66, 392.0, 349.23, 293.66, 246.94, 196.0,
-      164.81, 196.0, 246.94, 329.63, 293.66, 246.94, 220.0, 0,
-    ],
-  },
-  off: {
-    id: 'off',
-    label: 'Radio Off',
-    hudLabel: 'OFF',
-    toastLabel: 'RADIO OFF',
-    baseBpm: 0,
-    maxFeverBpm: 0,
-    rhythm: [],
-    melody: [],
-  },
-};
+export { DEFAULT_RADIO_STATION, RADIO_STATIONS, RADIO_STATION_ORDER } from './radioBrowserApi';
+export type {
+  RadioApiStatus,
+  RadioStationId,
+  RadioStationMeta,
+  RadioStreamStatus,
+  ResolvedRadioStation,
+} from './radioBrowserApi';

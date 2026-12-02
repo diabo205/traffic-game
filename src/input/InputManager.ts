@@ -80,6 +80,7 @@ export class InputManager {
   private tiltZeroDeg = 0;
   private tiltCalibratePending = false;
   private tiltLastRawDeg: number | null = null;
+  private prevTouchGas = false;
   private confirmQueued = false;
   private prevPadConfirm = false;
   private menuNavQueued = 0; // -1 for left, 1 for right
@@ -117,6 +118,7 @@ export class InputManager {
     target.addEventListener('blur', () => {
       this.keys.clear();
       this.touch.clear();
+      this.prevTouchGas = false;
       this.tiltTarget = 0;
       this.tiltSteer = 0;
     });
@@ -318,6 +320,8 @@ export class InputManager {
       this.lastSource = 'touch';
     }
 
+    const touchDash = autoGas && t.gas && !this.prevTouchGas;
+    this.prevTouchGas = t.gas;
     const brake = Math.max(kBrake, t.brake || t.drift ? 1 : 0, gBrake);
     const cruise = autoGas && brake < 0.05 ? 1 : 0;
     const steer = Math.max(-1, Math.min(1, this.digitalSteer + t.joystick + this.tiltSteer + gSteer));
@@ -327,6 +331,7 @@ export class InputManager {
       steer,
       horn: kHorn || t.horn || gHorn,
       dipper: kDipper || t.dipper || gDipper,
+      dash: touchDash,
     };
   }
 }

@@ -11,14 +11,14 @@ import {
   dirtTexture,
   barrierStripeTexture,
   kerbStripeTexture,
-  saddarFacadeAtlas,
   settlementFacadeAtlas,
   signTexture,
   stripesTexture,
   towerFacadeAtlas,
 } from './textures';
+import { createCityFacadeAtlases } from './cityFacades';
 import { buildCorridors, FOOTBRIDGES, hasCrescentLight, inRiver, PLANTER_Z, RIVER_Z0, RIVER_Z1, riverFar, TOLL_Z } from './Corridors';
-import { makeFacadeMaterial, setFacadeNight, GROUND_FLOOR_H, STOREY_H } from './facadeMaterial';
+import { makeCityFacadeMaterial, makeFacadeMaterial, setFacadeTimeOfDay, GROUND_FLOOR_H, STOREY_H } from './facadeMaterial';
 import { buildLandmarks, excluded, FLYOVERS } from './Landmarks';
 import type { TimeOfDay } from './Renderer';
 import { buildSaddar, FOOTPATH_W, SADDAR_END } from './Saddar';
@@ -252,9 +252,16 @@ export class Environment {
     const settlements: Block[] = [];
     const towers: Block[] = [];
     const saddar: (SaddarBuilding & { c: THREE.Color })[] = [];
-    // Old Saddar: sun-bleached cream, yellow stone, faded pastels.
-    // Old Saddar from the photos: ochre/yellow Gizri stone, weathered cream.
-    const saddarPal = ['#e6c47c', '#dab06a', '#d2b07e', '#ebd6a2', '#c9a77a', '#e0d4bb', '#e2b96c', '#c7b394', '#d8c9a8'];
+    const saddarArchPal: Record<number, { walls: string[]; trims: string[]; bayW: number }> = {
+      0: { bayW: 3.5, walls: ['#e3c17a', '#d7af66', '#e7cf98', '#c87358'], trims: ['#f4ebd3', '#efe2c2'] },
+      1: { bayW: 3.35, walls: ['#ede5d2', '#d7e2cc', '#cddce2', '#e8cfc0', '#eadcb3'], trims: ['#f5f1e6', '#e8e0ce'] },
+      2: { bayW: 3.8, walls: ['#e2dfd7', '#d2d7da', '#d8d2c6'], trims: ['#3d454c', '#c96a48', '#ece8df'] },
+      4: { bayW: 3.45, walls: ['#eae4d6', '#d6e0d4', '#e9d9c8'], trims: ['#f4f1ea', '#8a959c'] },
+      5: { bayW: 3.1, walls: ['#e2d8c5', '#d5dfc8', '#e3c7b4'], trims: ['#efe9dc', '#b47858'] },
+    };
+    const saddarArchChoices = [0, 1, 1, 2, 4, 5];
+    const saddarArchetypes: number[] = [];
+    const saddarTrims: THREE.Color[] = [];
     // Atlases carry the base colours; tints just vary them.
     const towerPal = ['#ffffff', '#eef3f6', '#e2ebf0', '#f4efe6', '#dfe4e8'];
     const settlePal = ['#ffffff', '#f1ece4', '#e6e2da', '#f6efe6', '#d9d5cc'];
@@ -272,7 +279,11 @@ export class Environment {
           const n = Number(storeys);
           const x = edge + side * (FOOTPATH_W + rng.range(0.4, 1.0) + d / 2);
           if (!excluded(side, z, z + w)) {
-            saddar.push({ x, z: z + w / 2, w, d, h: GROUND_FLOOR_H + n * STOREY_H, storeys: n, side, c: new THREE.Color(rng.pick(saddarPal)) });
+            const arch = rng.pick(saddarArchChoices);
+            const pal = saddarArchPal[arch];
+            saddar.push({ x, z: z + w / 2, w, d, h: GROUND_FLOOR_H + n * STOREY_H, storeys: n, side, c: new THREE.Color(rng.pick(pal.walls)) });
+            saddarArchetypes.push(arch);
+            saddarTrims.push(new THREE.Color(rng.pick(pal.trims)));
           }
           // Mostly wall-to-wall, with the odd gully.
           z += w + (rng.chance(0.15) ? rng.range(3, 6) : rng.range(0, 0.6));
@@ -324,13 +335,36 @@ export class Environment {
     };
     const settlementMat = makeFacadeMaterial(settlementFacadeAtlas(), 'settlementFacade');
     const towerMat = makeFacadeMaterial(towerFacadeAtlas(), 'towerFacade', true);
-    const saddarMat = makeFacadeMaterial(saddarFacadeAtlas());
+    const { albedo: saddarAlbedo, mask: saddarMask } = createCityFacadeAtlases(this.lowSpec);
+    const saddarMat = makeCityFacadeMaterial(saddarAlbedo, saddarMask);
     this.facadeMats.push(settlementMat, towerMat, saddarMat);
     placeBlocks(settlements, settlementMat);
     placeBlocks(towers, towerMat);
     this.buildRoofClutter(rng, settlements, towers);
-    // Saddar blocks: facade tiles in world space (correct storeys + shopfronts).
-    const sMesh = new THREE.InstancedMesh(bGeo, saddarMat, saddar.length);
+    // Saddar blocks: local-space multi-archetype facades.
+    const sGeo = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
+    const sGeomAttr = new Float32Array(saddar.length * 4);
+    const sStyleAttr = new Float32Array(saddar.length * 4);
+    const sTrimAttr = new Float32Array(saddar.length * 3);
+    saddar.forEach((b, i) => {
+      const arch = saddarArchetypes[i];
+      const trim = saddarTrims[i];
+      sGeomAttr[i * 4] = b.d;
+      sGeomAttr[i * 4 + 1] = b.h;
+      sGeomAttr[i * 4 + 2] = b.w;
+      sGeomAttr[i * 4 + 3] = b.h;
+      sStyleAttr[i * 4] = arch;
+      sStyleAttr[i * 4 + 1] = (i * 7.31) % 100;
+      sStyleAttr[i * 4 + 2] = saddarArchPal[arch].bayW;
+      sStyleAttr[i * 4 + 3] = 0;
+      sTrimAttr[i * 3] = trim.r;
+      sTrimAttr[i * 3 + 1] = trim.g;
+      sTrimAttr[i * 3 + 2] = trim.b;
+    });
+    sGeo.setAttribute('aBldgGeom', new THREE.InstancedBufferAttribute(sGeomAttr, 4));
+    sGeo.setAttribute('aBldgStyle', new THREE.InstancedBufferAttribute(sStyleAttr, 4));
+    sGeo.setAttribute('aBldgTrim', new THREE.InstancedBufferAttribute(sTrimAttr, 3));
+    const sMesh = new THREE.InstancedMesh(sGeo, saddarMat, saddar.length);
     saddar.forEach((b, i) => {
       dummy.position.set(b.x, 0, -b.z);
       dummy.scale.set(b.d, b.h, b.w);
@@ -491,7 +525,7 @@ export class Environment {
       tank.setMatrixAt(i, m);
       tank.setColorAt(i, tankCols[i]);
     });
-    tank.castShadow = !this.lowSpec;
+    tank.castShadow = false;
     this.group.add(tank);
 
     const rooms: THREE.Matrix4[] = [];
@@ -504,7 +538,7 @@ export class Environment {
     const box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
     const room = new THREE.InstancedMesh(box, new THREE.MeshLambertMaterial({ color: '#cfcac0' }), rooms.length);
     rooms.forEach((m, i) => room.setMatrixAt(i, m));
-    room.castShadow = !this.lowSpec;
+    room.castShadow = false;
     this.group.add(room);
   }
 
@@ -702,8 +736,7 @@ export class Environment {
   }
 
   setTimeOfDay(tod: TimeOfDay): void {
-    const night = tod === 'night' ? 0.95 : tod === 'monsoon' ? 0.65 : tod === 'sunset' ? 0.35 : 0;
-    for (const m of this.facadeMats) setFacadeNight(m, night);
+    for (const m of this.facadeMats) setFacadeTimeOfDay(m, tod);
     const glow = tod === 'night' ? 0.85 : tod === 'monsoon' ? 0.72 : tod === 'sunset' ? 0.32 : 0;
     for (const s of this.litSigns) s.emissiveIntensity = glow;
     for (const pv of this.roadblockPolice) pv.setHeadlights(tod === 'noon' ? 0 : 1, tod !== 'noon');

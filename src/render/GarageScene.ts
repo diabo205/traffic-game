@@ -391,13 +391,15 @@ export class GarageScene {
     this.keyLight.castShadow = !lowSpec;
     if (!lowSpec) {
       this.keyLight.shadow.mapSize.set(1024, 1024);
-      this.keyLight.shadow.camera.left = -9;
-      this.keyLight.shadow.camera.right = 9;
-      this.keyLight.shadow.camera.top = 9;
-      this.keyLight.shadow.camera.bottom = -9;
+      this.keyLight.shadow.camera.left = -10;
+      this.keyLight.shadow.camera.right = 12;
+      this.keyLight.shadow.camera.top = 10;
+      this.keyLight.shadow.camera.bottom = -10;
       this.keyLight.shadow.camera.near = 1;
-      this.keyLight.shadow.camera.far = 26;
-      this.keyLight.shadow.bias = -0.0008;
+      this.keyLight.shadow.camera.far = 30;
+      this.keyLight.shadow.bias = -0.0005;
+      this.keyLight.shadow.normalBias = 0.03;
+      this.keyLight.shadow.radius = 2;
     }
     this.scene.add(this.keyLight, this.keyLight.target);
 
@@ -453,6 +455,7 @@ export class GarageScene {
           o.name !== 'underglow'
         ) {
           o.castShadow = !lowSpec;
+          o.receiveShadow = !lowSpec && !(o.material as THREE.Material)?.transparent;
         }
       });
       const fb = FALLBACK_DIMS[veh];
@@ -604,7 +607,7 @@ export class GarageScene {
     for (let i = 0; i < 3; i++) {
       const t = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.3, 14), tyreMat);
       t.position.y = 0.33 + i * 0.31;
-      t.castShadow = true;
+      t.castShadow = this.keyLight.castShadow;
       tyreStack.add(t);
     }
     tyreStack.position.set(-4.7, 0, -2.9);

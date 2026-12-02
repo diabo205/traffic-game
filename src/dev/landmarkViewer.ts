@@ -34,7 +34,7 @@ gl.setSize(innerWidth, innerHeight);
 gl.outputColorSpace = THREE.SRGBColorSpace;
 gl.toneMapping = THREE.ACESFilmicToneMapping;
 gl.shadowMap.enabled = !params.has('noshadow');
-gl.shadowMap.type = THREE.PCFSoftShadowMap;
+gl.shadowMap.type = THREE.PCFShadowMap;
 document.body.appendChild(gl.domElement);
 
 const scene = new THREE.Scene();

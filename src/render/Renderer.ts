@@ -38,6 +38,10 @@ interface Scenery {
 const HORIZON = new THREE.Color('#d3d5cc');
 const FLAME_CYAN = new THREE.Color('#7fd3ff');
 const FLAME_AMBER = new THREE.Color('#ffb347');
+const SHADOW_RES = 2048;
+const SHADOW_HALF = 38;
+const SUN_DIST = 95;
+const WORLD_UP = new THREE.Vector3(0, 1, 0);
 
 function mix(a: number, b: number, t: number): number {
   return a + (b - a) * t;
@@ -254,6 +258,9 @@ export class Renderer {
   private perfMsAcc = 0;
   private perfFps = 60;
   private tmp = new THREE.Vector3();
+  private readonly tmpSunDir = new THREE.Vector3();
+  private readonly tmpSunRight = new THREE.Vector3();
+  private readonly tmpSunUp = new THREE.Vector3();
 
   private constructor(
     private readonly container: HTMLElement,
@@ -275,7 +282,7 @@ export class Renderer {
     this.gl.toneMapping = THREE.ACESFilmicToneMapping;
     this.gl.toneMappingExposure = 1.0;
     this.gl.shadowMap.enabled = !lowSpec;
-    this.gl.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.gl.shadowMap.type = THREE.PCFShadowMap;
     container.appendChild(this.gl.domElement);
 
     if (new URLSearchParams(window.location.search).has('perf')) {
@@ -304,22 +311,24 @@ export class Renderer {
     this.sun = new THREE.DirectionalLight('#fff1d6', 2.6);
     this.sun.position.set(-40, 60, 40);
     this.sun.castShadow = !lowSpec;
-    this.sun.shadow.mapSize.set(512, 512);
+    this.sun.shadow.mapSize.set(SHADOW_RES, SHADOW_RES);
     const sc = this.sun.shadow.camera;
-    sc.left = -12;
-    sc.right = 12;
-    sc.top = 12;
-    sc.bottom = -12;
+    sc.left = -SHADOW_HALF;
+    sc.right = SHADOW_HALF;
+    sc.top = SHADOW_HALF;
+    sc.bottom = -SHADOW_HALF;
     sc.near = 1;
-    sc.far = 140;
-    this.sun.shadow.bias = -0.0005;
+    sc.far = 220;
+    this.sun.shadow.bias = -0.0004;
+    this.sun.shadow.normalBias = 0.04;
+    this.sun.shadow.radius = 2;
     this.scene.add(this.sun, this.sun.target);
     this.scene.add(this.effects.points);
     this.scene.add(this.tyres.group);
     this.scene.add(this.birds.mesh);
     this.scene.add(this.rain.group);
 
-    this.npcBatch = new NpcTrafficBatch(this.factory);
+    this.npcBatch = new NpcTrafficBatch(this.factory, this.lowSpec);
     this.scene.add(this.npcBatch.group);
 
     this.post = new PostFx(this.gl, this.scene, this.chase.camera, this.lowSpec);
@@ -395,6 +404,7 @@ export class Renderer {
     this.hemi.intensity = p.hemiIntensity;
     this.sun.color.set(p.sunColor);
     this.sun.intensity = p.sunIntensity;
+    this.sun.castShadow = !this.lowSpec && (tod === 'noon' || tod === 'sunset');
     this.rain.setEnabled(tod === 'monsoon');
     this.birds.mesh.visible = tod !== 'monsoon' && tod !== 'night';
     this.env?.setTimeOfDay?.(tod);
@@ -416,9 +426,6 @@ export class Renderer {
         const { Environment } = await import('./Environment');
         if (seq !== this.attachSeq) return;
         loadedEnv = new Environment(world.hazards, this.factory, this.lowSpec);
-        loadedEnv.group.traverse((o) => {
-          if (o instanceof THREE.Mesh) o.castShadow = false;
-        });
       }
     } else {
       const needScenery = this.envKey !== key;
@@ -462,7 +469,7 @@ export class Renderer {
     this.fares = null;
     this.props = null;
     if (world.mode === 'city' && LoadedFares && LoadedProps) {
-      this.fares = new LoadedFares();
+      this.fares = new LoadedFares(!this.lowSpec);
       this.scene.add(this.fares.group);
       this.props = new LoadedProps(world.props, !this.lowSpec);
       this.scene.add(this.props.group);
@@ -476,10 +483,16 @@ export class Renderer {
       this.playerVehicle = veh;
       this.player = this.factory.create(veh, 0, true);
       this.player.root.traverse((o) => {
-        if (o instanceof THREE.Mesh && o.name !== 'underglow') {
-          const mat = o.material as THREE.Material;
-          o.castShadow = !this.lowSpec && (mat?.name === 'paint' || o.name === 'part_vc');
+        if (!(o instanceof THREE.Mesh)) return;
+        if (o.name === 'underglow' || o.name === 'contactShadow' || o.name === 'beam' || o.name === 'pool') {
+          o.castShadow = false;
+          o.receiveShadow = false;
+          return;
         }
+        const mat = o.material as THREE.Material | undefined;
+        const isWheel = o.name === 'wheel_vc' || o.name === 'wheel_tex' || o.parent?.name === 'wheel';
+        o.castShadow = !this.lowSpec && !isWheel && (mat?.name === 'paint' || o.name === 'part_vc' || (o.name === 'part' && !mat?.transparent));
+        o.receiveShadow = !this.lowSpec && !mat?.transparent;
       });
       this.scene.add(this.player.root);
       // Exhaust flame for boosts (tailpipe under the rear bumper, driver's side).
@@ -703,9 +716,27 @@ export class Renderer {
         this.gl.toneMappingExposure = pLight.exposure;
       }
     }
-    this.sun.position.set(px + pLight.sunDir[0] * 75, elev + pLight.sunDir[1] * 85, -pz + pLight.sunDir[2] * 75);
+    if (this.sun.castShadow) {
+      this.tmpSunDir.set(pLight.sunDir[0], pLight.sunDir[1], pLight.sunDir[2]).normalize();
+      this.tmpSunRight.crossVectors(WORLD_UP, this.tmpSunDir).normalize();
+      this.tmpSunUp.crossVectors(this.tmpSunDir, this.tmpSunRight);
+      const fx = px + Math.sin(heading) * 10;
+      const fy = elev;
+      const fz = -(pz + Math.cos(heading) * 10);
+      const texel = (SHADOW_HALF * 2) / SHADOW_RES;
+      const snapR = Math.round((fx * this.tmpSunRight.x + fy * this.tmpSunRight.y + fz * this.tmpSunRight.z) / texel) * texel;
+      const snapU = Math.round((fx * this.tmpSunUp.x + fy * this.tmpSunUp.y + fz * this.tmpSunUp.z) / texel) * texel;
+      const projD = fx * this.tmpSunDir.x + fy * this.tmpSunDir.y + fz * this.tmpSunDir.z;
+      const tx = this.tmpSunRight.x * snapR + this.tmpSunUp.x * snapU + this.tmpSunDir.x * projD;
+      const ty = this.tmpSunRight.y * snapR + this.tmpSunUp.y * snapU + this.tmpSunDir.y * projD;
+      const tz = this.tmpSunRight.z * snapR + this.tmpSunUp.z * snapU + this.tmpSunDir.z * projD;
+      this.sun.target.position.set(tx, ty, tz);
+      this.sun.position.set(tx + this.tmpSunDir.x * SUN_DIST, ty + this.tmpSunDir.y * SUN_DIST, tz + this.tmpSunDir.z * SUN_DIST);
+    } else {
+      this.sun.target.position.set(px, elev, -pz);
+      this.sun.position.set(px + pLight.sunDir[0] * SUN_DIST, elev + pLight.sunDir[1] * SUN_DIST, -pz + pLight.sunDir[2] * SUN_DIST);
+    }
     this.birds.update(dt, pz, elev, this.time);
-    this.sun.target.position.set(px, elev, -pz);
     this.sun.target.updateMatrixWorld();
     this.env?.update(this.time, px, pz);
     if (world.mode === 'city') {

@@ -4,7 +4,8 @@
  *
  * Verifies all 3 runtime audio paths with zero console errors or uncaught page errors:
  *   - Path A: Vite http://127.0.0.1 origin -> AudioWorklet Blob processor active (`backend === 'worklet'`,
- *             `workletReady === true`), 4-station Karachi FM cycling (`dhol -> lyari -> clifton -> off -> dhol`),
+ *             `workletReady === true`), Radio Browser API live lookup (`radioApiStatus === 'ready'`),
+ *             5-station Karachi FM cycling (`cityfm89 -> fm100 -> radiopak -> fm91 -> off -> cityfm89`),
  *             spatial Doppler traffic voices (`activeDopplerVoices > 0`), < 60 GL calls, Escape pause/resume,
  *             and `?horn=pak-melody` selection.
  *   - Path B: Forced fallback (`?audioFallback=1&horn=air-horn`) -> `backend === 'fallback'`, `unlocked === true`.
@@ -320,22 +321,27 @@ async function main() {
   const report = {};
 
   try {
-    // ---- Path A: Vite Secure Origin -> AudioWorklet Active + 4 FM Stations + Doppler + Pause/Resume ----
+    // ---- Path A: Vite Secure Origin -> AudioWorklet Active + Live Radio Browser FM + Doppler + Pause/Resume ----
     {
       const s = await createCdpSession(chromePath);
       try {
         await enterSaddarAndUnlockAudio(s, `${baseUrl}?mode=city&seed=1337&high&horn=pak-melody`);
         await s.waitFor(`window.__KT3D_AUDIO__.backend === 'worklet' && window.__KT3D_AUDIO__.workletReady === true`, 10000);
+        await s.waitFor(`window.__KT3D_AUDIO__.radioApiStatus === 'ready' && window.__KT3D_AUDIO__.radioLiveStationCount > 0`, 8000);
 
         const initial = await s.evalFn(`window.__KT3D_AUDIO__`);
-        assert.equal(initial.radioStation, 'dhol');
+        assert.equal(initial.radioStation, 'cityfm89');
         assert.equal(initial.hornId, 'pak-melody');
 
-        // Cycle through all 4 radio stations: dhol -> lyari -> clifton -> off -> dhol
-        // Measure live Karachi FM RMS vs engine/SFX RMS across all 3 active stations while driving.
+        // Cycle through all 5 radio stations: cityfm89 -> fm100 -> radiopak -> fm91 -> off -> cityfm89
+        // Wait for live Radio Browser stream playback and measure live musicRms on each active station.
         const stationsObserved = [];
         const stationMix = {};
         const measureCurrentStation = async (stationId) => {
+          await s.waitFor(
+            `window.__KT3D_AUDIO__.radioStation === ${JSON.stringify(stationId)} && window.__KT3D_AUDIO__.radioStreamStatus === 'playing'`,
+            9000,
+          );
           let maxMusicRms = 0;
           let sumSfxRms = 0;
           let samples = 0;
@@ -347,38 +353,35 @@ async function main() {
             if (snap.musicPeakRms > maxMusicRms) maxMusicRms = snap.musicPeakRms;
             sumSfxRms += snap.sfxRms;
             samples++;
-            if (samples >= 8 && maxMusicRms >= 0.045) break;
+            if (samples >= 6 && maxMusicRms >= 0.015) break;
           }
           await s.dispatchKey('keyUp', 'KeyW');
           const meanSfxRms = sumSfxRms / Math.max(1, samples);
-          const ratio = maxMusicRms / Math.max(meanSfxRms, 0.005);
+          const streamSnap = await s.evalFn(`window.__KT3D_AUDIO__`);
           stationMix[stationId] = {
+            stationName: streamSnap.radioStationName,
+            streamUrl: streamSnap.radioStreamUrl,
             maxMusicRms: Number(maxMusicRms.toFixed(4)),
             meanSfxRms: Number(meanSfxRms.toFixed(4)),
-            ratio: Number(ratio.toFixed(2)),
           };
           assert.ok(
-            maxMusicRms >= 0.03,
-            `Path A (${stationId}): expected maxMusicRms >= 0.03, got ${maxMusicRms}`,
-          );
-          assert.ok(
-            ratio >= 0.4,
-            `Path A (${stationId}): expected music/sfx ratio >= 0.40, got ${ratio.toFixed(2)} (music=${maxMusicRms}, sfx=${meanSfxRms})`,
+            maxMusicRms > 0.005,
+            `Path A (${stationId}): expected live stream maxMusicRms > 0.005, got ${maxMusicRms}`,
           );
         };
 
         stationsObserved.push(initial.radioStation);
         await measureCurrentStation(initial.radioStation);
-        for (const expected of ['lyari', 'clifton', 'off', 'dhol']) {
+        for (const expected of ['fm100', 'radiopak', 'fm91', 'off', 'cityfm89']) {
           await s.press('KeyR');
           await s.waitFor(`window.__KT3D_AUDIO__.radioStation === ${JSON.stringify(expected)}`, 4000);
           stationsObserved.push(expected);
           if (expected === 'off') {
-            await sleep(450);
+            await s.waitFor(`window.__KT3D_AUDIO__.musicRms <= 0.003`, 2500);
             const offSnap = await s.evalFn(`window.__KT3D_AUDIO__`);
             stationMix.off = { musicRms: offSnap.musicRms };
             assert.ok(offSnap.musicRms <= 0.003, `Path A (off): expected musicRms <= 0.003, got ${offSnap.musicRms}`);
-          } else if (expected !== 'dhol') {
+          } else if (expected !== 'cityfm89') {
             await measureCurrentStation(expected);
           }
         }
@@ -420,6 +423,8 @@ async function main() {
           backend: initial.backend,
           workletReady: initial.workletReady,
           hornId: initial.hornId,
+          radioApiStatus: initial.radioApiStatus,
+          radioLiveStationCount: initial.radioLiveStationCount,
           stationsObserved,
           stationMix,
           maxDopplerVoices,
@@ -444,12 +449,12 @@ async function main() {
 
         await s.hold(['KeyW', 'Space'], 900);
         await s.press('KeyR');
-        await s.waitFor(`window.__KT3D_AUDIO__.radioStation === 'lyari'`, 4000);
+        await s.waitFor(`window.__KT3D_AUDIO__.radioStation === 'fm100'`, 4000);
 
         assert.equal(s.consoleErrors.length, 0, `Path B console errors: ${s.consoleErrors.join('; ')}`);
         assert.equal(s.pageErrors.length, 0, `Path B page errors: ${s.pageErrors.join('; ')}`);
 
-        report.pathB = { backend: st.backend, hornId: st.hornId, radioStation: 'lyari', unlocked: st.unlocked };
+        report.pathB = { backend: st.backend, hornId: st.hornId, radioStation: 'fm100', unlocked: st.unlocked };
       } finally {
         await s.close();
       }
@@ -462,7 +467,7 @@ async function main() {
         const fileUrl = `${pathToFileURL(packedHtmlPath).href}?mode=city&seed=1337&low`;
         await enterSaddarAndUnlockAudio(s, fileUrl);
         await s.press('KeyR');
-        await s.waitFor(`window.__KT3D_AUDIO__.radioStation === 'lyari'`, 4000);
+        await s.waitFor(`window.__KT3D_AUDIO__.radioStation === 'fm100'`, 4000);
         await s.hold(['KeyW', 'Space'], 1400);
         const snap = await s.evalFn(`({
           audio: window.__KT3D_AUDIO__,

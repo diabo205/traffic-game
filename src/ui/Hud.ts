@@ -1,5 +1,5 @@
-import { RADIO_STATIONS } from '../audio/engineDspMath';
-import type { RadioStationId } from '../audio/engineDspMath';
+import { DEFAULT_RADIO_STATION, RADIO_STATIONS } from '../audio/engineDspMath';
+import type { RadioStationId, RadioStreamStatus } from '../audio/engineDspMath';
 import type { TouchSteerMode } from '../input/InputManager';
 import type { TimeOfDay } from '../render/Renderer';
 import type { FareKind, ShiftRank } from '../sim/city/Fares';
@@ -192,12 +192,12 @@ export class Hud {
     this.clockText = span('clock-text');
     this.clock.innerHTML = '<svg viewBox="0 0 16 16" width="1em" height="1em"><circle cx="8" cy="9" r="6" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 9V5.5M6 1.5h4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
     this.clock.appendChild(this.clockText);
-    this.hudRadioBtn = button('', 'hud-radio-pill', 'Switch Karachi FM radio station (R)');
+    this.hudRadioBtn = button('', 'hud-radio-pill', 'Switch live Karachi FM radio station (R)');
     const radioGlyph = span('hud-radio-glyph');
     radioGlyph.textContent = '📻';
     radioGlyph.setAttribute('aria-hidden', 'true');
     this.hudRadioLabel = span('hud-radio-label');
-    this.hudRadioLabel.textContent = RADIO_STATIONS.dhol.hudLabel;
+    this.hudRadioLabel.textContent = RADIO_STATIONS[DEFAULT_RADIO_STATION].hudLabel;
     this.hudRadioBtn.append(radioGlyph, this.hudRadioLabel);
     const tr = div('hud-tr');
     tr.append(spd, this.clock, this.hudRadioBtn);
@@ -329,7 +329,7 @@ export class Hud {
     this.rideBtn = cardBtn('RIDE', 'ALTO', 'Switch vehicle');
     this.rideBtn.classList.add('wide');
     this.muteBtn = cardBtn('SOUND', 'ON', 'Toggle sound (M)');
-    this.radioBtn = cardBtn('RADIO', 'DHOL FM', 'Toggle Karachi Dhol FM radio (R)');
+    this.radioBtn = cardBtn('RADIO', RADIO_STATIONS[DEFAULT_RADIO_STATION].hudLabel, 'Switch live Karachi FM radio station (R)');
     this.camBtn = cardBtn('CAMERA', 'NEAR', 'Camera distance');
     this.todBtn = cardBtn('TIME OF DAY', 'NOON', 'Noon, sunset, night, or monsoon');
     this.touchBtn = cardBtn('TOUCH CONTROLS', 'OFF', 'Show or hide touch controls');
@@ -356,7 +356,7 @@ export class Hud {
         <p><b>LAUNCH</b> hold brake + gas when stopped, release brake</p>
         <p><b>DASH</b> double-tap gas (&lt; 55% top speed) · <b>DONUT</b> spin tight · <b>HORN</b> clears traffic & pedestrians</p></div>`;
     const osmCredit = div('osm-credit');
-    osmCredit.textContent = 'Map data © OpenStreetMap contributors';
+    osmCredit.textContent = 'Map data © OpenStreetMap contributors · Live radio via Radio Browser';
     this.settingsScreen.append(sBack, sHead, tabs, this.paneSound, this.paneControls, osmCredit);
 
     // ---- Pause --------------------------------------------------------------------------------------
@@ -374,7 +374,7 @@ export class Hud {
     this.pauseCamBtn = cardBtn('CAMERA', 'NEAR', 'Camera distance');
     this.pauseSteerBtn = cardBtn('STEERING', 'BUTTONS', 'Touch steering mode');
     this.pauseControlsBtn = cardBtn('CONTROLS', '', 'Controls');
-    this.pauseRadioBtn = cardBtn('RADIO', 'DHOL FM', 'Toggle Karachi Dhol FM radio (R)');
+    this.pauseRadioBtn = cardBtn('RADIO', RADIO_STATIONS[DEFAULT_RADIO_STATION].hudLabel, 'Switch live Karachi FM radio station (R)');
     this.pauseSoundBtn = cardBtn('SOUND', 'ON', 'Sound');
     this.quitBtn = cardBtn('QUIT TO MENU', '', 'Quit to menu');
     const pRight = div('pause-right');
@@ -482,14 +482,18 @@ export class Hud {
     setCard(this.hapticsBtn, on ? 'ON' : 'OFF');
   }
 
-  setRadio(stationOrOn: RadioStationId | boolean): void {
+  setRadio(stationOrOn: RadioStationId | boolean, status?: RadioStreamStatus): void {
     const id: RadioStationId =
-      typeof stationOrOn === 'boolean' ? (stationOrOn ? 'dhol' : 'off') : stationOrOn;
+      typeof stationOrOn === 'boolean' ? (stationOrOn ? DEFAULT_RADIO_STATION : 'off') : stationOrOn;
     const label = RADIO_STATIONS[id]?.hudLabel ?? 'OFF';
+    const effectiveStatus: RadioStreamStatus = id === 'off' ? 'off' : (status ?? 'playing');
     setCard(this.radioBtn, label);
     setCard(this.pauseRadioBtn, label);
     this.hudRadioLabel.textContent = label;
+    this.hudRadioBtn.dataset.status = effectiveStatus;
     this.hudRadioBtn.classList.toggle('off', id === 'off');
+    this.hudRadioBtn.classList.toggle('tuning', id !== 'off' && effectiveStatus === 'tuning');
+    this.hudRadioBtn.classList.toggle('signal-lost', id !== 'off' && effectiveStatus === 'error');
     this.hudRadioBtn.setAttribute('aria-pressed', id === 'off' ? 'false' : 'true');
   }
 

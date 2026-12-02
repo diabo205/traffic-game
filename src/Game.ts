@@ -1,5 +1,5 @@
-import { RADIO_STATIONS, RADIO_STATION_ORDER, SoundEngine } from './audio/SoundEngine';
-import type { RadioStationId } from './audio/SoundEngine';
+import { DEFAULT_RADIO_STATION, RADIO_STATIONS, RADIO_STATION_ORDER, SoundEngine } from './audio/SoundEngine';
+import type { RadioStationId, RadioStreamStatus } from './audio/SoundEngine';
 import { InputManager } from './input/InputManager';
 import type { TouchSteerMode } from './input/InputManager';
 import { Renderer } from './render/Renderer';
@@ -75,10 +75,12 @@ function parseCityBest(raw: string | null): { earned: number; rank?: ShiftRank }
 }
 
 function parseRadioPref(raw: string | null): RadioStationId {
-  if (raw === '0') return 'off';
-  if (raw === '1') return 'dhol';
+  if (raw === '0' || raw === 'off') return 'off';
+  if (raw === '1' || raw === 'dhol') return 'cityfm89';
+  if (raw === 'lyari') return 'fm100';
+  if (raw === 'clifton') return 'radiopak';
   if (raw && (RADIO_STATION_ORDER as readonly string[]).includes(raw)) return raw as RadioStationId;
-  return 'dhol';
+  return DEFAULT_RADIO_STATION;
 }
 
 /**
@@ -151,6 +153,9 @@ export class Game {
     });
 
     this.hud = new Hud(uiRoot);
+    this.audio.onRadioChange = (station: RadioStationId, status: RadioStreamStatus) => {
+      this.hud.setRadio(station, status);
+    };
     this.hud.setMode(mode);
     this.hud.setVehicle(this.vehicle, this.garageStore.bank);
     this.hud.setTimeOfDay(this.tod);
@@ -260,8 +265,9 @@ export class Game {
     const hornOverride = askedHorn && HORN_CATALOG.some((h) => h.id === askedHorn) ? (askedHorn as HornId) : undefined;
     const askedRadio = params.get('radio');
     const radioOverride =
-      askedRadio && (RADIO_STATION_ORDER as readonly string[]).includes(askedRadio)
-        ? (askedRadio as RadioStationId)
+      askedRadio &&
+      (['0', '1', 'dhol', 'lyari', 'clifton', ...(RADIO_STATION_ORDER as readonly string[])].includes(askedRadio))
+        ? parseRadioPref(askedRadio)
         : undefined;
 
     const renderer = await Renderer.create(container, lowSpec);
@@ -332,6 +338,12 @@ export class Game {
         this.audio.chime();
       }
     }
+  }
+
+  private deductBank(delta: number): void {
+    this.garageStore.deductBank(delta);
+    this.hud.setVehicle(this.vehicle, this.garageStore.bank);
+    this.carSelectScreen.setBank(this.garageStore.bank);
   }
 
   private async selectVehicle(v: PlayerVehicle, save = true): Promise<void> {
@@ -657,13 +669,13 @@ export class Game {
 
   private setRadioStation(station: RadioStationId, save = true, playStatic = false): void {
     this.audio.setRadioStation(station, playStatic);
-    this.hud.setRadio(station);
+    this.hud.setRadio(station, this.audio.getDiagnostics().radioStreamStatus);
     if (save) storageSet('kt3d.radio', station);
   }
 
   private toggleRadio(): void {
     const next = this.audio.cycleRadioStation();
-    this.hud.setRadio(next);
+    this.hud.setRadio(next, this.audio.getDiagnostics().radioStreamStatus);
     storageSet('kt3d.radio', next);
     if (!this.hud.settingsOpen && !this.paused) {
       this.toastNow(`📻 ${RADIO_STATIONS[next].toastLabel}`, next !== 'off');
@@ -909,6 +921,7 @@ export class Game {
     const prevPos = Math.max(0, this.lastTrackedMoney);
     const curPos = Math.max(0, f.money);
     if (curPos > prevPos) this.addBank(curPos - prevPos);
+    else if (curPos < prevPos) this.deductBank(prevPos - curPos);
     this.lastTrackedMoney = f.money;
     const p = w.player;
     const px = p.prevX + (p.x - p.prevX) * (this.accumulator / DT);
@@ -955,11 +968,15 @@ export class Game {
       case 'zone':
         this.hud.showBanner(e.banner);
         break;
-      case 'checkpoint':
-        this.toastNow(`+${e.bonus}s · +15% HP · ${e.label}`);
+      case 'checkpoint': {
+        const reward = e.reward ?? 0;
+        if (reward > 0) this.addBank(reward);
+        const rewardTag = reward > 0 ? ` · +Rs ${reward}` : '';
+        this.toastNow(`+${e.bonus}s · +15% HP${rewardTag} · ${e.label}`);
         this.audio.chime();
         this.vibrate([20, 35, 30]);
         break;
+      }
       case 'shiftStart':
         this.hud.showShiftOver(null);
         if (!this.hadFirstShift) {
@@ -1092,6 +1109,7 @@ export class Game {
       case 'stunt':
         this.hud.showStunt(e.label, e.points);
         this.audio.stunt(e.mult);
+        if (this.world.mode === 'route') this.addBank(e.points);
         break;
       case 'comboEnd':
         if (e.mult > 1 || e.total >= 200) {
@@ -1152,8 +1170,8 @@ export class Game {
           const left = +this.world.level.timeLeft.toFixed(1);
           const prevWin = prev.startsWith('win:') ? Number(prev.slice(4)) || 0 : 0;
           if (left > prevWin) storageSet(rKey, `win:${left.toFixed(1)}`);
-          this.addBank(300);
-          this.toastNow('CLIFTON REACHED! +RS 300 BANKED');
+          this.addBank(150);
+          this.toastNow('CLIFTON REACHED! +RS 150 BANKED');
           this.audio.fanfare(2);
         } else if (!prev.startsWith('win:')) {
           const pct = Math.round(this.world.level.progress * 100);
