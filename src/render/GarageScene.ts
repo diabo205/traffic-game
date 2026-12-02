@@ -363,7 +363,15 @@ export class GarageScene {
   private readonly heroGlowMesh: THREE.Mesh;
   private readonly adjGlowMesh: THREE.Mesh;
 
-  // Camera smoothing state
+  // Camera smoothing & studio customize state
+  private customizeMode = false;
+  private studioBlend = 0;
+  private orbitYaw = 0;
+  private orbitYawTarget = 0;
+  private orbitPitch = 0;
+  private orbitPitchTarget = 0;
+  private readonly studioKeyColor = new THREE.Color('#fff7ea');
+  private readonly baseKeyColor = new THREE.Color();
   private camPos = new THREE.Vector3(-0.35, 1.55, 6.2);
   private camTarget = new THREE.Vector3(-0.35, 0.88, 0.0);
   private camPosDesired = new THREE.Vector3(-0.35, 1.55, 6.2);
@@ -679,9 +687,33 @@ export class GarageScene {
     }
   }
 
+  setCustomizeMode(active: boolean): void {
+    this.customizeMode = active;
+    if (!active) {
+      this.resetOrbit();
+    }
+    const showAdjacent = !active && this.adjacentVehicle !== this.activeVehicle && this.pool.has(this.adjacentVehicle);
+    this.adjGroup.visible = showAdjacent;
+    this.adjGlowMesh.visible = showAdjacent;
+    const hero = this.pool.get(this.activeVehicle);
+    if (hero) this.computeCameraGoals(hero);
+  }
+
+  nudgeOrbit(deltaYaw: number, deltaPitch: number): void {
+    if (!this.customizeMode) return;
+    this.orbitYawTarget += deltaYaw;
+    this.orbitPitchTarget = Math.max(-0.14, Math.min(0.38, this.orbitPitchTarget + deltaPitch));
+  }
+
+  resetOrbit(): void {
+    this.orbitYawTarget = 0;
+    this.orbitPitchTarget = 0;
+  }
+
   setVehicle(vehicle: PlayerVehicle, adjacentVehicle?: PlayerVehicle): void {
     this.activeVehicle = vehicle;
     this.adjacentVehicle = adjacentVehicle ?? this.nextVehicle(vehicle);
+    this.resetOrbit();
 
     this.heroGroup.clear();
     this.adjGroup.clear();
@@ -712,8 +744,8 @@ export class GarageScene {
         adj.visual.body.position.set(0, 0, 0);
         adj.visual.body.rotation.set(0, 0, 0);
         this.adjGroup.add(adj.visual.root);
-        this.adjGroup.visible = true;
-        this.adjGlowMesh.visible = true;
+        this.adjGroup.visible = !this.customizeMode;
+        this.adjGlowMesh.visible = !this.customizeMode;
 
         const adjRadius = Math.hypot(adj.halfWidth, adj.halfLength);
         const minSeparation = heroRadius + adjRadius + 0.9;
@@ -753,10 +785,28 @@ export class GarageScene {
     const baseDist = portrait ? 6.4 / Math.max(0.55, this.aspect * 1.35) : 5.45;
     const dist = baseDist * sizeScale;
 
-    // In landscape, shift look target slightly left so the hero fills center-right (leaving left 30% open for stats).
+    if (this.customizeMode) {
+      const lookX = this.heroGroup.position.x;
+      const lookY = portrait ? hero.roofY * 0.36 : hero.roofY * 0.38;
+      const lookZ = this.heroGroup.position.z - 0.1;
+      const studioDist = dist * (portrait ? 0.94 : 0.96);
+      const baseOffsetX = portrait ? 0.12 : -0.18;
+      const baseOffsetY = Math.max(1.16, 1.2 * heightScale) - lookY;
+      const cosY = Math.cos(this.orbitYaw);
+      const sinY = Math.sin(this.orbitYaw);
+      const rx = baseOffsetX * cosY + studioDist * sinY;
+      const rz = -baseOffsetX * sinY + studioDist * cosY;
+      const camY = Math.max(0.72, lookY + baseOffsetY + this.orbitPitch * studioDist * 0.65);
+
+      this.camTargetDesired.set(lookX, lookY, lookZ);
+      this.camPosDesired.set(lookX + rx, camY, lookZ + rz);
+      return;
+    }
+
+    // In landscape, shift look target slightly left so the hero fills center-right (leaving left ~25% open for stats).
     // In portrait, center horizontally and shift lookY down slightly so the car sits in the upper half above the panel.
     const lookX = portrait ? this.heroGroup.position.x : this.heroGroup.position.x - 0.72 * sizeScale;
-    const lookY = portrait ? hero.roofY * 0.34 - 0.12 : hero.roofY * 0.46 + 0.04;
+    const lookY = portrait ? hero.roofY * 0.34 - 0.12 : hero.roofY * 0.44;
     const lookZ = this.heroGroup.position.z - 0.1;
 
     this.camTargetDesired.set(lookX, lookY, lookZ);
@@ -826,6 +876,19 @@ export class GarageScene {
 
   update(dt: number): void {
     this.time += dt;
+    const targetStudio = this.customizeMode ? 1 : 0;
+    if (dt <= 0) {
+      this.studioBlend = targetStudio;
+      this.orbitYaw = this.orbitYawTarget;
+      this.orbitPitch = this.orbitPitchTarget;
+    } else {
+      const sk = 1 - Math.exp(-dt * 5.5);
+      this.studioBlend += (targetStudio - this.studioBlend) * sk;
+      const ok = 1 - Math.exp(-dt * 10);
+      this.orbitYaw += (this.orbitYawTarget - this.orbitYaw) * ok;
+      this.orbitPitch += (this.orbitPitchTarget - this.orbitPitch) * ok;
+    }
+
     const hero = this.pool.get(this.activeVehicle);
     if (hero) {
       this.computeCameraGoals(hero);
@@ -844,15 +907,23 @@ export class GarageScene {
         this.camera.fov += (this.targetFov - this.camera.fov) * k;
         this.camera.updateProjectionMatrix();
       }
-      // Subtle breathing sway around resting position
-      const breathX = Math.sin(this.time * 0.55) * 0.055;
-      const breathY = Math.cos(this.time * 0.72) * 0.024;
+      // Subtle breathing sway around resting position (dampened while orbiting in studio mode)
+      const breathScale = 1 - this.studioBlend * 0.75;
+      const breathX = Math.sin(this.time * 0.55) * 0.055 * breathScale;
+      const breathY = Math.cos(this.time * 0.72) * 0.024 * breathScale;
       this.camera.position.set(this.camPos.x + breathX, this.camPos.y + breathY, this.camPos.z);
       this.camera.lookAt(this.camTarget);
     }
 
-    // Subtle neon buzz flicker on magenta bar
+    // Studio key light boost in customize mode so dark paints read clearly + subtle neon buzz flicker
     const m = GARAGE_MOODS[this.timeOfDay];
+    this.keyLight.intensity = m.keyIntensity * (1 + 0.48 * this.studioBlend);
+    this.hemi.intensity = m.hemiIntensity * (1 + 0.38 * this.studioBlend);
+    this.rimLight.intensity = m.rimIntensity * (1 + 0.25 * this.studioBlend);
+    this.exposure = m.exposure + 0.1 * this.studioBlend;
+    this.baseKeyColor.set(m.keyColor);
+    this.keyLight.color.copy(this.baseKeyColor).lerp(this.studioKeyColor, this.studioBlend * 0.65);
+
     const hum = 1 + Math.sin(this.time * 11.3) * 0.025 + Math.sin(this.time * 23.7) * 0.015;
     this.magentaLight.intensity = m.magentaIntensity * hum;
     const fovRad = this.camera.fov * DEG2RAD;

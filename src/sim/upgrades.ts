@@ -185,6 +185,20 @@ export function cosmeticCost(slot: 'paint' | 'livery' | 'underglow' | 'horn', id
   return found ? found.cost : 0;
 }
 
+/** Return the human-readable catalog label for a cosmetic slot and ID. */
+export function cosmeticLabel(slot: 'paint' | 'livery' | 'underglow' | 'horn', id: string): string {
+  const list: readonly { id: string; label: string }[] =
+    slot === 'paint'
+      ? PAINT_CATALOG
+      : slot === 'livery'
+        ? LIVERY_CATALOG
+        : slot === 'underglow'
+          ? UNDERGLOW_CATALOG
+          : HORN_CATALOG;
+  const found = list.find((item) => item.id === id);
+  return found ? found.label : id;
+}
+
 export function maxIntegrityForBuild(build?: VehicleBuild): number {
   const armor = build ? clampTier(build.armor) : 0;
   return 100 + armor * 15;

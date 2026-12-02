@@ -339,9 +339,16 @@ async function readGarageLayout(page) {
       return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
     };
     const dot = document.querySelector('.handling-dot');
+    const mode = document.querySelector('.screen.car-select')?.getAttribute('data-mode') ?? 'hub';
     return {
+      mode,
       panel: rect('.car-panel'),
       actions: rect('.car-actions'),
+      backBtn: rect('button.car-select-back'),
+      dock: rect('.garage-dock'),
+      upgradesTray: rect('.garage-upgrades-tray'),
+      studioTray: rect('.studio-tray'),
+      studioHeader: rect('.studio-header'),
       tagAnchor: rect('.car-tag-anchor'),
       adjBadge: rect('button.car-adj-badge'),
       perfRating: Number(document.querySelector('.car-perf-rating')?.textContent?.trim() ?? '0'),
@@ -351,7 +358,7 @@ async function readGarageLayout(page) {
       dotLeft: dot ? parseFloat(dot.style.left || '50') : 50,
       goText: document.querySelector('button.car-select-go')?.textContent?.trim() ?? '',
       goDisabled: document.querySelector('button.car-select-go')?.disabled ?? false,
-      activeTab: document.querySelector('.car-tab[aria-selected="true"]')?.getAttribute('data-tab') ?? null,
+      activeCat: document.querySelector('.studio-cat-tab[aria-selected="true"]')?.getAttribute('data-cat') ?? null,
       sliderDisabled: document.querySelector('#handling-bias-slider')?.disabled ?? true,
       biasValText: document.querySelector('.bias-val')?.textContent?.trim() ?? '',
       sliderValueText: document.querySelector('#handling-bias-slider')?.getAttribute('aria-valuetext') ?? '',
@@ -364,16 +371,32 @@ async function readGarageLayout(page) {
 }
 
 function assertGarageNoOverlap(layout, vw, vh, label) {
-  assertInViewport(layout.panel, vw, vh, `${label} .car-panel`);
-  assertInViewport(layout.actions, vw, vh, `${label} .car-actions`);
-  assertInViewport(layout.tagAnchor, vw, vh, `${label} .car-tag-anchor`);
-  assert.equal(rectsOverlap(layout.panel, layout.actions), false, `${label}: .car-panel overlaps .car-actions`);
-  assert.equal(rectsOverlap(layout.panel, layout.tagAnchor), false, `${label}: .car-panel overlaps .car-tag-anchor`);
-  assert.equal(layout.scrollOverflow, false, `${label}: horizontal scroll overflow inside .car-panel`);
-  if (layout.adjBadge) {
-    assertInViewport(layout.adjBadge, vw, vh, `${label} .car-adj-badge`);
-    assert.equal(rectsOverlap(layout.panel, layout.adjBadge), false, `${label}: .car-panel overlaps .car-adj-badge`);
-    assert.equal(rectsOverlap(layout.actions, layout.adjBadge), false, `${label}: .car-actions overlaps .car-adj-badge`);
+  assertInViewport(layout.backBtn, vw, vh, `${label} button.car-select-back`);
+  if (layout.mode === 'hub') {
+    assertInViewport(layout.panel, vw, vh, `${label} .car-panel`);
+    assertInViewport(layout.actions, vw, vh, `${label} .car-actions`);
+    assertInViewport(layout.tagAnchor, vw, vh, `${label} .car-tag-anchor`);
+    assert.equal(rectsOverlap(layout.panel, layout.actions), false, `${label}: .car-panel overlaps .car-actions`);
+    assert.equal(rectsOverlap(layout.panel, layout.tagAnchor), false, `${label}: .car-panel overlaps .car-tag-anchor`);
+    assert.equal(layout.scrollOverflow, false, `${label}: horizontal scroll overflow inside .car-panel`);
+    if (layout.adjBadge) {
+      assertInViewport(layout.adjBadge, vw, vh, `${label} .car-adj-badge`);
+      assert.equal(rectsOverlap(layout.panel, layout.adjBadge), false, `${label}: .car-panel overlaps .car-adj-badge`);
+      assert.equal(rectsOverlap(layout.actions, layout.adjBadge), false, `${label}: .car-actions overlaps .car-adj-badge`);
+    }
+  } else if (layout.mode === 'upgrades') {
+    assertInViewport(layout.upgradesTray, vw, vh, `${label} .garage-upgrades-tray`);
+    assert.equal(rectsOverlap(layout.upgradesTray, layout.backBtn), false, `${label}: .garage-upgrades-tray overlaps backBtn`);
+    if (layout.panel) {
+      assertInViewport(layout.panel, vw, vh, `${label} .car-panel`);
+      assert.equal(rectsOverlap(layout.panel, layout.upgradesTray), false, `${label}: .car-panel overlaps .garage-upgrades-tray`);
+    }
+  } else if (layout.mode === 'customize') {
+    assertInViewport(layout.studioHeader, vw, vh, `${label} .studio-header`);
+    assertInViewport(layout.studioTray, vw, vh, `${label} .studio-tray`);
+    assert.equal(rectsOverlap(layout.studioHeader, layout.studioTray), false, `${label}: .studio-header overlaps .studio-tray`);
+    assert.equal(rectsOverlap(layout.studioTray, layout.backBtn), false, `${label}: .studio-tray overlaps backBtn`);
+    assert.equal(layout.panel, null, `${label}: .car-panel must be hidden in customize mode`);
   }
 }
 
@@ -485,18 +508,27 @@ async function main() {
           await sleep(350);
 
           const initial = await readGarageLayout(page);
-          assert.equal(initial.activeTab, 'stats');
+          assert.equal(initial.mode, 'hub');
           assert.equal(initial.perfRating, 118);
           assert.equal(initial.bankVal, 'RS 2,500');
           const stockDotLeft = initial.dotLeft;
-          assertGarageNoOverlap(initial, 1280, 720, 'desktop-stats');
+          assertGarageNoOverlap(initial, 1280, 720, 'desktop-hub');
 
-          // Keyboard ArrowRight switches accessible tablist to UPGRADES
-          await page.evalFn(`document.querySelector('#garage-tab-stats').focus()`);
-          await page.press('ArrowRight');
-          await page.waitFor(`document.querySelector('#garage-tab-perf').getAttribute('aria-selected') === 'true'`);
+          // First-visit cue visible on CUSTOMIZE LOOK dock tile
+          const initialCue = await page.evalFn(`({
+            dockCueHidden: document.querySelector('.dock-cue')?.hidden ?? null,
+            dockNewHidden: document.querySelector('.dock-new-badge')?.hidden ?? null,
+          })`);
+          assert.equal(initialCue.dockCueHidden, false, 'First-visit .dock-cue must be visible on initial garage visit');
+          assert.equal(initialCue.dockNewHidden, false, 'First-visit .dock-new-badge must be visible on initial garage visit');
+
+          // Open UPGRADES mode via dock tile
+          await page.click('#garage-dock-upgrades');
+          await page.waitFor(`document.querySelector('.screen.car-select')?.getAttribute('data-mode') === 'upgrades'`);
+          await sleep(160);
 
           const beforePerf = await readGarageLayout(page);
+          assert.equal(beforePerf.mode, 'upgrades');
           assert.equal(beforePerf.sliderDisabled, true, 'Handling slider must start disabled before Handling Tier 1');
 
           // Buy Engine 1, Handling 1, Armor 1
@@ -523,19 +555,44 @@ async function main() {
           assertGarageNoOverlap(afterUpgrades, 1280, 720, 'desktop-upgrades');
           await page.shot('01-desktop-upgrades');
 
-          // Switch to STYLE tab & purchase/equip paint, truck-art livery, cyan underglow & pak-melody horn
-          await page.click('#garage-tab-style');
-          await page.waitFor(`document.querySelector('#garage-tab-style').getAttribute('aria-selected') === 'true'`);
+          // Escape in UPGRADES returns to HUB without closing garage
+          await page.press('Escape');
+          await page.waitFor(`document.querySelector('.screen.car-select')?.getAttribute('data-mode') === 'hub'`);
+          const backToHub = await page.evalFn(`!document.querySelector('.screen.car-select')?.classList.contains('hidden')`);
+          assert.equal(backToHub, true, 'Escape in upgrades mode must return to hub, not close garage');
+
+          // KeyC opens dedicated stat-free CUSTOMIZE LOOK studio mode & dismisses first-visit cue
+          await page.press('KeyC');
+          await page.waitFor(`document.querySelector('.screen.car-select')?.getAttribute('data-mode') === 'customize'`);
+          await sleep(280);
+
+          const inCustomize = await readGarageLayout(page);
+          assert.equal(inCustomize.activeCat, 'paint');
+          assertGarageNoOverlap(inCustomize, 1280, 720, 'desktop-customize-paint');
+
+          // Purchase/equip paint, then switch category tabs via click + ArrowRight
           await page.click('[data-slot="paint"][data-id="sindh-crimson"]');
+          await page.click('#studio-cat-livery');
+          await page.waitFor(`document.querySelector('#studio-cat-livery')?.getAttribute('aria-selected') === 'true'`);
           await page.click('[data-slot="livery"][data-id="truck-art"]');
+
+          await page.evalFn(`document.querySelector('#studio-cat-livery').focus()`);
+          await page.press('ArrowRight');
+          await page.waitFor(`document.querySelector('#studio-cat-underglow')?.getAttribute('aria-selected') === 'true'`);
           await page.click('[data-slot="underglow"][data-id="cyan"]');
+
+          await page.click('#studio-cat-horn');
+          await page.waitFor(`document.querySelector('#studio-cat-horn')?.getAttribute('aria-selected') === 'true'`);
           await page.click('.horn-preview-btn[data-horn="pak-melody"]');
           await page.click('[data-slot="horn"][data-id="pak-melody"]');
-          await sleep(220);
+          await page.click('#studio-cat-paint');
+          await sleep(260);
 
           const afterStyle = await readGarageLayout(page);
           assert.equal(afterStyle.customVal, '10/10', `Expected customized Alto rating 10/10, got ${afterStyle.customVal}`);
           assertGarageNoOverlap(afterStyle, 1280, 720, 'desktop-style');
+          const swatchBg = await page.evalFn(`getComputedStyle(document.querySelector('.dock-swatch-ring')).backgroundColor`);
+          assert.equal(swatchBg, 'rgb(185, 28, 28)');
           await page.shot('02-desktop-style-truckart');
 
           // Verify localStorage persistence across full reload (even after bank dropped below 1200!)
@@ -545,9 +602,16 @@ async function main() {
           await sleep(300);
 
           const reloaded = await readGarageLayout(page);
+          assert.equal(reloaded.mode, 'hub');
           assert.equal(reloaded.perfRating, afterUpgrades.perfRating, 'perfRating must persist across reload');
           assert.equal(reloaded.customVal, '10/10', 'customRating must persist across reload');
           assert.equal(reloaded.dotLeft, afterUpgrades.dotLeft, 'handlingBias dot must persist across reload');
+          const reloadedCue = await page.evalFn(`({
+            dockCueHidden: document.querySelector('.dock-cue')?.hidden ?? null,
+            swatchBg: getComputedStyle(document.querySelector('.dock-swatch-ring')).backgroundColor,
+          })`);
+          assert.equal(reloadedCue.dockCueHidden, true, 'Style cue dismissal must persist across reload');
+          assert.equal(reloadedCue.swatchBg, 'rgb(185, 28, 28)');
 
           // Verify spending Rs on upgrades did NOT re-lock minibus (which was unlocked at 2500)!
           const bankNum = await page.evalFn(`Number(localStorage.getItem('kt3d.bank'))`);
@@ -607,8 +671,8 @@ async function main() {
       }));
     `;
     for (const vp of [
-      { label: 'mobile_portrait', width: 412, height: 915, dpr: 2.625, mobile: true, touch: true, garageShot: '03-mobile-portrait-garage', hudShot: '06-mobile-portrait-hud', tab: '#garage-tab-perf' },
-      { label: 'mobile_landscape', width: 844, height: 390, dpr: 2, mobile: true, touch: true, garageShot: '04-mobile-landscape-garage', hudShot: '07-mobile-landscape-hud', tab: '#garage-tab-style' },
+      { label: 'mobile_portrait', width: 412, height: 915, dpr: 2.625, mobile: true, touch: true, garageShot: '03-mobile-portrait-garage', hudShot: '06-mobile-portrait-hud', dockBtn: '#garage-dock-upgrades', targetMode: 'upgrades' },
+      { label: 'mobile_landscape', width: 844, height: 390, dpr: 2, mobile: true, touch: true, garageShot: '04-mobile-landscape-garage', hudShot: '07-mobile-landscape-hud', dockBtn: '#garage-dock-customize', targetMode: 'customize' },
     ]) {
       results.push(
         await runJourney(
@@ -622,15 +686,21 @@ async function main() {
             await page.waitFor(`!document.querySelector('.screen.car-select').classList.contains('hidden')`);
             await sleep(380);
 
-            const gStats = await readGarageLayout(page);
-            assertGarageNoOverlap(gStats, vp.width, vp.height, `${vp.label}-stats`);
+            const gHub = await readGarageLayout(page);
+            assertGarageNoOverlap(gHub, vp.width, vp.height, `${vp.label}-hub`);
 
-            await page.click(vp.tab);
-            await sleep(180);
-            const gTab = await readGarageLayout(page);
-            assertGarageNoOverlap(gTab, vp.width, vp.height, `${vp.label}-tab`);
+            await page.click(vp.dockBtn);
+            await page.waitFor(`document.querySelector('.screen.car-select')?.getAttribute('data-mode') === '${vp.targetMode}'`);
+            await page.waitFor(`(() => { const s = getComputedStyle(document.querySelector('.car-panel')); return s.visibility === 'hidden' || Number(s.opacity) === 0; })()`);
+            await sleep(120);
+            const gMode = await readGarageLayout(page);
+            assertGarageNoOverlap(gMode, vp.width, vp.height, `${vp.label}-${vp.targetMode}`);
             await page.shot(vp.garageShot);
 
+            // Return to hub and launch
+            await page.click('button.car-select-back');
+            await page.waitFor(`document.querySelector('.screen.car-select')?.getAttribute('data-mode') === 'hub'`);
+            await sleep(160);
             await page.click('button.car-select-go');
             await page.waitFor(
               `document.querySelector('.screen.car-select').classList.contains('hidden') && !document.querySelector('.hud').classList.contains('in-menu')`,
@@ -670,7 +740,8 @@ async function main() {
           const st = await readGarageLayout(page);
           assert.equal(st.bankVal, 'RS 0');
           assert.equal(st.perfRating, 118);
-          await page.click('#garage-tab-perf');
+          await page.click('#garage-dock-upgrades');
+          await page.waitFor(`document.querySelector('.screen.car-select')?.getAttribute('data-mode') === 'upgrades'`);
           await sleep(120);
           const perf = await readGarageLayout(page);
           assert.equal(perf.sliderDisabled, true);

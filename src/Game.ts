@@ -9,7 +9,7 @@ import { PLAYER_VEHICLES, VEHICLE_COST, VEHICLE_SPECS } from './sim/PlayerCar';
 import { FINISH_Z, ZONES } from './sim/road';
 import { COMBO_WINDOW, DT } from './sim/types';
 import type { PlayerVehicle, SimEvent } from './sim/types';
-import { HORN_CATALOG } from './sim/upgrades';
+import { cosmeticLabel, HORN_CATALOG } from './sim/upgrades';
 import type { HornId, UpgradeTrack, VehicleBuild } from './sim/upgrades';
 import { GarageStore } from './ui/GarageStore';
 import type { CosmeticSlot } from './ui/GarageStore';
@@ -170,8 +170,10 @@ export class Game {
       onSelectCosmetic: (v, slot, id) => this.handleSelectCosmetic(v, slot, id),
       onPreviewHorn: (v, hornId) => {
         this.audio.previewHorn(hornId as HornId, v);
-        this.carSelectScreen.announceStatus(`Previewing ${hornId} horn`);
+        this.carSelectScreen.announceStatus(`Previewing ${cosmeticLabel('horn', hornId)}`);
       },
+      onModeChange: (mode) => this.renderer.setGarageCustomizeMode(mode === 'customize'),
+      onOrbitCamera: (dYaw, dPitch) => this.renderer.nudgeGarageOrbit(dYaw, dPitch),
     });
     this.carSelectScreen.setOnSelect((v) => void this.selectVehicleAndStart(v));
     this.carSelectScreen.setOnChange((v, adj) => this.renderer.setGarageVehicle(v, adj));
@@ -418,8 +420,9 @@ export class Game {
       this.audio.chime();
     }
     this.carSelectScreen.updateDisplay();
+    const label = cosmeticLabel(slot, id);
     this.carSelectScreen.announceStatus(
-      res.purchased ? `Purchased & equipped ${id} (-Rs ${res.cost})` : `Equipped ${id}`,
+      res.purchased ? `Purchased & equipped ${label} (-Rs ${res.cost})` : `Equipped ${label}`,
     );
   }
 
@@ -433,18 +436,24 @@ export class Game {
     this.carSelectScreen.setStore(this.garageStore);
     this.carSelectScreen.show(true, this.vehicle, this.garageStore.bank);
     this.renderer.setGarageMode(true, this.vehicle, this.carSelectScreen.getAdjacentVehicle());
+    this.renderer.setGarageCustomizeMode(false);
     this.carSelectScreen.updateProjection(this.renderer.getGarageProjection());
     this.input.consumeConfirm();
     this.input.consumeBack();
+    this.input.consumeCustomize();
+    this.input.consumeUpgrades();
   }
 
   private closeCarSelect(): void {
     this.dailyMode = false;
     this.carSelectScreen.show(false);
+    this.renderer.setGarageCustomizeMode(false);
     this.renderer.setGarageMode(false);
     this.hud.showStart(true);
     this.input.consumeConfirm();
     this.input.consumeBack();
+    this.input.consumeCustomize();
+    this.input.consumeUpgrades();
   }
 
   private async selectVehicleAndStart(v: PlayerVehicle): Promise<void> {
@@ -749,13 +758,14 @@ export class Game {
     const auto = this.autoGas && this.touch.visible && this.world.phase === 'running';
     const input = this.input.sample(frameDt, auto);
     if (this.input.consumeMute()) this.setMuted(!this.audio.isMuted);
-    if (this.input.consumeRadio()) this.toggleRadio();
+    if (this.input.consumeRadio() && !this.carSelectScreen.visible) this.toggleRadio();
     const pausePressed = this.input.consumePause();
     // Esc / Start: back out of game options or car select first, then toggle pause.
     if (pausePressed) {
       if (this.hud.settingsOpen) this.hud.closeSettings();
       else if (this.carSelectScreen.visible) {
-        this.closeCarSelect();
+        this.input.consumeBack();
+        if (!this.carSelectScreen.handleBack()) this.closeCarSelect();
         return;
       } else if (this.paused) this.resume();
       else this.pause();

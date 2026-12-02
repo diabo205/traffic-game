@@ -92,6 +92,10 @@ export class InputManager {
   private muteQueued = false;
   private radioQueued = false;
   private prevPadRadio = false;
+  private customizeQueued = false;
+  private upgradesQueued = false;
+  private rightStickX = 0;
+  private rightStickY = 0;
   private pauseQueued = false;
   private prevPadPause = false;
   lastSource: InputSource = 'keyboard';
@@ -111,6 +115,8 @@ export class InputManager {
       if (e.code === 'Escape' || e.code === 'Backspace') this.backQueued = true;
       if (e.code === 'KeyM') this.muteQueued = true;
       if (e.code === 'KeyR') this.radioQueued = true;
+      if (e.code === 'KeyC') this.customizeQueued = true;
+      if (e.code === 'KeyU') this.upgradesQueued = true;
       if (e.code === 'Escape' || e.code === 'KeyP') this.pauseQueued = true;
       if (this.isGameKey(e.code)) e.preventDefault();
     });
@@ -231,6 +237,25 @@ export class InputManager {
     return r;
   }
 
+  /** C key / gamepad Y: toggle garage Paint & Style customization. */
+  consumeCustomize(): boolean {
+    const c = this.customizeQueued;
+    this.customizeQueued = false;
+    return c;
+  }
+
+  /** U key: toggle garage Performance Upgrades tray. */
+  consumeUpgrades(): boolean {
+    const u = this.upgradesQueued;
+    this.upgradesQueued = false;
+    return u;
+  }
+
+  /** Right-stick deflection (-1..1) for studio camera orbit in Customize mode. */
+  getRightStick(): { x: number; y: number } {
+    return { x: this.rightStickX, y: this.rightStickY };
+  }
+
   private findPad(): Gamepad | null {
     const pads = typeof navigator.getGamepads === 'function' ? navigator.getGamepads() : [];
     for (const p of pads) if (p && p.connected) return p;
@@ -302,8 +327,16 @@ export class InputManager {
       if (mute && !this.prevPadMute) this.muteQueued = true;
       this.prevPadMute = mute;
       const radio = !!b(3)?.pressed;
-      if (radio && !this.prevPadRadio) this.radioQueued = true;
+      if (radio && !this.prevPadRadio) {
+        this.radioQueued = true;
+        this.customizeQueued = true;
+      }
       this.prevPadRadio = radio;
+      this.rightStickX = deadZone(pad.axes[2] ?? 0);
+      this.rightStickY = deadZone(pad.axes[3] ?? 0);
+    } else {
+      this.rightStickX = 0;
+      this.rightStickY = 0;
     }
 
     if (

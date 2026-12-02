@@ -18,7 +18,11 @@ import {
 import type { UpgradeTrack, VehicleBuild } from '../sim/upgrades';
 import type { CosmeticSlot, GarageStore } from './GarageStore';
 
-type GarageTab = 'stats' | 'perf' | 'style';
+export type GarageMode = 'hub' | 'upgrades' | 'customize';
+type StyleCategory = 'paint' | 'livery' | 'underglow' | 'horn';
+
+const STYLE_SEEN_KEY = 'kt3d.styleSeen.v1';
+const STYLE_SEEN_PAINTS_KEY = 'kt3d.styleSeenPaints.v1';
 
 const TRACK_LABELS: Readonly<Record<UpgradeTrack, { title: string; effect: string }>> = {
   engine: { title: 'ENGINE / TURBO', effect: '+8% ACCEL & +4.5% TOP SPD' },
@@ -32,6 +36,8 @@ export interface GarageActionHandlers {
   onHandlingBias?: (vehicle: PlayerVehicle, bias: number) => void;
   onSelectCosmetic?: (vehicle: PlayerVehicle, slot: CosmeticSlot, id: string) => void;
   onPreviewHorn?: (vehicle: PlayerVehicle, hornId: string) => void;
+  onModeChange?: (mode: GarageMode) => void;
+  onOrbitCamera?: (deltaYaw: number, deltaPitch: number) => void;
 }
 
 export class CarSelectScreen {
@@ -40,43 +46,56 @@ export class CarSelectScreen {
   private vehicles: readonly PlayerVehicle[] = PLAYER_VEHICLES;
   private bank = 0;
   private store: GarageStore | null = null;
-  private activeTab: GarageTab = 'stats';
+  private mode: GarageMode = 'hub';
+  private activeCategory: StyleCategory = 'paint';
   private adjacentVehicle: PlayerVehicle = PLAYER_VEHICLES[1];
   private onSelectCb: (vehicle: PlayerVehicle) => void = () => {};
   private onChangeCb: (vehicle: PlayerVehicle, adjacent: PlayerVehicle) => void = () => {};
   private onBackCb: () => void = () => {};
   private actions: GarageActionHandlers = {};
 
-  // Left panel header & bank summary
+  // Studio pointer-drag layer & hints
+  private dragLayerEl: HTMLDivElement;
+  private studioHeaderEl: HTMLDivElement;
+  private studioVehTitleEl: HTMLSpanElement;
+  private studioBankValEl: HTMLElement;
+  private studioCustomValEl: HTMLElement;
+  private rotateHintEl: HTMLDivElement;
+  private rotateTextEl: HTMLSpanElement;
+
+  // Read-only left spec panel (preserved selectors for e2e-car-select.mjs)
   private panelEl: HTMLDivElement;
   private brandEl: HTMLDivElement;
   private modelEl: HTMLDivElement;
   private perfRatingEl: HTMLSpanElement;
   private bankValEl: HTMLSpanElement;
   private buildBadgeEl: HTMLSpanElement;
-  private statusLiveEl: HTMLDivElement;
-
-  // Accessible tabs & panels
-  private tabButtons: Record<GarageTab, HTMLButtonElement>;
-  private tabPanels: Record<GarageTab, HTMLDivElement>;
-
-  // Stats tab elements (preserved selectors for e2e-car-select.mjs)
   private statRows: Record<'power' | 'highSpeed' | 'acceleration' | 'nitrous', { fill: HTMLDivElement; val: HTMLSpanElement }>;
   private handlingDot: HTMLDivElement;
   private customSegs: NodeListOf<HTMLDivElement>;
   private customValEl: HTMLSpanElement;
 
-  // Performance upgrades tab elements
+  // Upgrades tray elements
+  private upgradesTrayEl: HTMLDivElement;
+  private upgradesBankValEl: HTMLElement;
   private upgRows: Record<UpgradeTrack, { pips: NodeListOf<HTMLSpanElement>; buyBtn: HTMLButtonElement; btnCost: HTMLSpanElement }>;
   private biasSlider: HTMLInputElement;
   private biasValEl: HTMLSpanElement;
-  private biasHintEl: HTMLSpanElement;
+  private biasHintEl: HTMLDivElement;
 
-  // Style tab elements
+  // Dedicated studio customize tray & accessible category tabs
+  private studioTrayEl: HTMLDivElement;
+  private catTabButtons: Record<StyleCategory, HTMLButtonElement>;
+  private catTabPanels: Record<StyleCategory, HTMLDivElement>;
   private paintBtns = new Map<string, HTMLButtonElement>();
   private liveryBtns = new Map<string, HTMLButtonElement>();
   private glowBtns = new Map<string, HTMLButtonElement>();
   private hornBtns = new Map<string, HTMLButtonElement>();
+  private styleSeen = false;
+  private seenAffordablePaints = new Set<string>();
+
+  // Shared non-inert live region
+  private statusLiveEl: HTMLDivElement;
 
   // Floating 3D-projected tag & adjacent car badge
   private tagAnchorEl: HTMLDivElement;
@@ -85,13 +104,30 @@ export class CarSelectScreen {
   private nextBtn: HTMLButtonElement;
   private adjBadgeBtn: HTMLButtonElement;
 
-  // Bottom-left action prompts
+  // Bottom bar: Back button + 3-tile Hub Dock
+  private dockEl: HTMLDivElement;
   private goBtn: HTMLButtonElement;
+  private dockUpgradesBtn: HTMLButtonElement;
+  private dockUpgradesSubEl: HTMLSpanElement;
+  private dockCustomizeBtn: HTMLButtonElement;
+  private dockSwatchRingEl: HTMLSpanElement;
+  private dockCueEl: HTMLSpanElement;
+  private dockNewBadgeEl: HTMLSpanElement;
+  private dockKeyEls: NodeListOf<HTMLSpanElement>;
+  private customizeKeyCapEl: HTMLSpanElement;
   private backBtn: HTMLButtonElement;
+  private backTextEl: HTMLSpanElement;
+
+  // Drag tracking
+  private dragPointerId: number | null = null;
+  private dragLastX = 0;
+  private dragLastY = 0;
+  private dragMoved = 0;
 
   constructor(parent: HTMLElement, private readonly input: InputManager) {
     this.root = document.createElement('div');
     this.root.className = 'screen car-select hidden';
+    this.root.dataset.mode = 'hub';
 
     const upgMarkup = UPGRADE_TRACKS.map((track) => {
       const meta = TRACK_LABELS[track];
@@ -115,8 +151,13 @@ export class CarSelectScreen {
     const paintMarkup = PAINT_CATALOG.map((p) => {
       const hex = `#${p.hex.toString(16).padStart(6, '0')}`;
       return `<button type="button" class="paint-swatch" data-slot="paint" data-id="${p.id}" aria-pressed="false" title="${p.label}">
-        <span class="swatch-chip" style="background:${hex}" aria-hidden="true"></span>
-        <span class="swatch-tag">${p.cost === 0 ? 'STOCK' : `RS ${p.cost}`}</span>
+        <span class="swatch-fill" style="background:${hex}" aria-hidden="true">
+          <span class="swatch-on">ON</span>
+        </span>
+        <span class="swatch-meta">
+          <span class="swatch-name">${p.label}</span>
+          <span class="swatch-tag">${p.cost === 0 ? 'STOCK' : `RS ${p.cost}`}</span>
+        </span>
       </button>`;
     }).join('');
 
@@ -131,7 +172,10 @@ export class CarSelectScreen {
       const hex = g.hex === 0 ? 'transparent' : `#${g.hex.toString(16).padStart(6, '0')}`;
       return `<button type="button" class="glow-swatch" data-slot="underglow" data-id="${g.id}" aria-pressed="false" title="${g.label}">
         <span class="swatch-chip ${g.hex === 0 ? 'is-off' : ''}" style="--chip-col:${hex}" aria-hidden="true"></span>
-        <span class="swatch-tag">${g.cost === 0 ? 'OFF' : `RS ${g.cost}`}</span>
+        <span class="glow-meta">
+          <span class="glow-name">${g.label}</span>
+          <span class="swatch-tag">${g.cost === 0 ? 'OFF' : `RS ${g.cost}`}</span>
+        </span>
       </button>`;
     }).join('');
 
@@ -146,6 +190,28 @@ export class CarSelectScreen {
     }).join('');
 
     this.root.innerHTML = `
+      <div class="studio-drag-layer" aria-hidden="true"></div>
+
+      <div class="studio-header" inert>
+        <div class="studio-title-row">
+          <span class="studio-veh-title">SUZUKI Alto 660cc</span>
+          <span class="studio-sep" aria-hidden="true">·</span>
+          <span class="studio-mode-tag">CUSTOMIZE LOOK</span>
+        </div>
+        <div class="studio-meta-row">
+          <span class="studio-bank-pill">BANK <strong class="studio-bank-val">RS 0</strong></span>
+          <span class="studio-custom-pill">STYLE <strong class="studio-custom-val">5/10</strong></span>
+        </div>
+      </div>
+
+      <div class="studio-rotate-hint" aria-hidden="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4.5 11.5C4.5 9.2 7.8 7.5 12 7.5s7.5 1.7 7.5 4-3.3 4-7.5 4c-2.2 0-4.2-.5-5.6-1.3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          <path d="M8.5 12.2L6.2 14.3l2.6 1.7M15.5 5.4l2.2 2.1-2.5 1.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span class="studio-rotate-text">DRAG TO ROTATE</span>
+      </div>
+
       <div class="car-panel">
         <div class="car-panel-head">
           <div class="car-identity">
@@ -167,135 +233,76 @@ export class CarSelectScreen {
           <span class="car-bank-pill">BANK <strong class="car-bank-val">RS 0</strong></span>
         </div>
 
-        <div class="car-tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Garage sections">
-          <button type="button" role="tab" id="garage-tab-stats" class="car-tab" data-tab="stats" aria-selected="true" focusgroupstart>STATS</button>
-          <button type="button" role="tab" id="garage-tab-perf" class="car-tab" data-tab="perf" aria-selected="false" tabindex="-1">UPGRADES</button>
-          <button type="button" role="tab" id="garage-tab-style" class="car-tab" data-tab="style" aria-selected="false" tabindex="-1">STYLE</button>
-        </div>
-
-        <div class="car-tab-panels">
-          <div role="tabpanel" class="car-tabpanel" data-panel="stats" aria-labelledby="garage-tab-stats" tabindex="0">
-            <div class="car-tab-inner car-stats-inner">
-              <div class="car-stats">
-                <div class="car-stat" data-stat="power">
-                  <div class="car-stat-label">POWER</div>
-                  <div class="car-stat-row">
-                    <div class="car-stat-track"><div class="car-stat-fill"></div></div>
-                    <span class="car-stat-val">2.8</span>
-                  </div>
-                </div>
-                <div class="car-stat" data-stat="highSpeed">
-                  <div class="car-stat-label">HIGH SPEED</div>
-                  <div class="car-stat-row">
-                    <div class="car-stat-track"><div class="car-stat-fill"></div></div>
-                    <span class="car-stat-val">4.2</span>
-                  </div>
-                </div>
-                <div class="car-stat" data-stat="acceleration">
-                  <div class="car-stat-label">ACCELERATION</div>
-                  <div class="car-stat-row">
-                    <div class="car-stat-track"><div class="car-stat-fill"></div></div>
-                    <span class="car-stat-val">4.5</span>
-                  </div>
-                </div>
-                <div class="car-stat" data-stat="nitrous">
-                  <div class="car-stat-label">NITROUS</div>
-                  <div class="car-stat-row">
-                    <div class="car-stat-track"><div class="car-stat-fill"></div></div>
-                    <span class="car-stat-val">5.0</span>
-                  </div>
-                </div>
-              </div>
-
-              <div class="handling-section">
-                <div class="handling-diamond" aria-label="Handling profile">
-                  <span class="hd-lbl hd-top">
-                    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 2h6M8 2v12M5 5l6 2M5 9l6 2M5 14h6" stroke="currentColor" stroke-width="1.4" fill="none"/></svg>
-                    OFF-ROAD
-                  </span>
-                  <span class="hd-lbl hd-left">
-                    RACE
-                    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2v12M3 3h9l-2 3 2 3H3" stroke="currentColor" stroke-width="1.4" fill="none"/></svg>
-                  </span>
-                  <span class="hd-lbl hd-right">
-                    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 12c3-5 6-7 10-8M5 13c2-3 5-5 8-5" stroke="currentColor" stroke-width="1.4" fill="none"/></svg>
-                    DRIFT
-                  </span>
-                  <span class="hd-lbl hd-bottom">
-                    <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.4" fill="none"/><path d="M2.5 7.5h11M8 8v6M5.5 11.5l2.5-3.5 2.5 3.5" stroke="currentColor" stroke-width="1.3" fill="none"/></svg>
-                    ROAD
-                  </span>
-                  <div class="hd-grid">
-                    <div class="hd-ring hd-ring-1"></div>
-                    <div class="hd-ring hd-ring-2"></div>
-                    <div class="hd-ring hd-ring-3"></div>
-                    <div class="hd-axis hd-axis-x"></div>
-                    <div class="hd-axis hd-axis-y"></div>
-                    <div class="handling-dot"></div>
-                  </div>
-                </div>
-              </div>
-
-              <div class="custom-section">
-                <div class="custom-title">CUSTOMIZATION RATING</div>
-                <div class="custom-row">
-                  <div class="custom-rating">
-                    <div class="seg"></div><div class="seg"></div><div class="seg"></div><div class="seg"></div><div class="seg"></div>
-                    <div class="seg"></div><div class="seg"></div><div class="seg"></div><div class="seg"></div><div class="seg"></div>
-                  </div>
-                  <span class="custom-rating-val">5/10</span>
-                </div>
-              </div>
+        <div class="car-stats">
+          <div class="car-stat" data-stat="power">
+            <div class="car-stat-label">POWER</div>
+            <div class="car-stat-row">
+              <div class="car-stat-track"><div class="car-stat-fill"></div></div>
+              <span class="car-stat-val">2.8</span>
             </div>
           </div>
-
-          <div role="tabpanel" class="car-tabpanel" data-panel="perf" aria-labelledby="garage-tab-perf" hidden="until-found">
-            <div class="car-tab-inner car-perf-inner">
-              <div class="upg-list">${upgMarkup}</div>
-              <div class="bias-box">
-                <div class="bias-head">
-                  <label class="bias-label" for="handling-bias-slider">HANDLING BIAS</label>
-                  <span class="bias-val">BALANCED</span>
-                </div>
-                <input
-                  type="range"
-                  id="handling-bias-slider"
-                  class="bias-slider"
-                  min="-1"
-                  max="1"
-                  step="0.1"
-                  value="0"
-                  aria-describedby="handling-bias-hint"
-                />
-                <div class="bias-ends" aria-hidden="true"><span>RACE</span><span>CENTER</span><span>DRIFT</span></div>
-                <div id="handling-bias-hint" class="bias-hint">Install Suspension Tier 1 to unlock tuning</div>
-              </div>
+          <div class="car-stat" data-stat="highSpeed">
+            <div class="car-stat-label">HIGH SPEED</div>
+            <div class="car-stat-row">
+              <div class="car-stat-track"><div class="car-stat-fill"></div></div>
+              <span class="car-stat-val">4.2</span>
             </div>
           </div>
-
-          <div role="tabpanel" class="car-tabpanel" data-panel="style" aria-labelledby="garage-tab-style" hidden="until-found">
-            <div class="car-tab-inner car-style-inner">
-              <div class="style-group">
-                <div class="style-head">BODY PAINT</div>
-                <div class="swatch-grid">${paintMarkup}</div>
-              </div>
-              <div class="style-group">
-                <div class="style-head">LIVERY WRAP</div>
-                <div class="chip-grid">${liveryMarkup}</div>
-              </div>
-              <div class="style-group">
-                <div class="style-head">NEON UNDERGLOW</div>
-                <div class="swatch-grid glow-grid">${glowMarkup}</div>
-              </div>
-              <div class="style-group">
-                <div class="style-head">HORN &amp; SOUND</div>
-                <div class="horn-list">${hornMarkup}</div>
-              </div>
+          <div class="car-stat" data-stat="acceleration">
+            <div class="car-stat-label">ACCELERATION</div>
+            <div class="car-stat-row">
+              <div class="car-stat-track"><div class="car-stat-fill"></div></div>
+              <span class="car-stat-val">4.5</span>
+            </div>
+          </div>
+          <div class="car-stat" data-stat="nitrous">
+            <div class="car-stat-label">NITROUS</div>
+            <div class="car-stat-row">
+              <div class="car-stat-track"><div class="car-stat-fill"></div></div>
+              <span class="car-stat-val">5.0</span>
             </div>
           </div>
         </div>
 
-        <div class="car-status-live" aria-live="polite"></div>
+        <div class="handling-section">
+          <div class="handling-diamond" aria-label="Handling profile">
+            <span class="hd-lbl hd-top">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 2h6M8 2v12M5 5l6 2M5 9l6 2M5 14h6" stroke="currentColor" stroke-width="1.4" fill="none"/></svg>
+              OFF-ROAD
+            </span>
+            <span class="hd-lbl hd-left">
+              RACE
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2v12M3 3h9l-2 3 2 3H3" stroke="currentColor" stroke-width="1.4" fill="none"/></svg>
+            </span>
+            <span class="hd-lbl hd-right">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 12c3-5 6-7 10-8M5 13c2-3 5-5 8-5" stroke="currentColor" stroke-width="1.4" fill="none"/></svg>
+              DRIFT
+            </span>
+            <span class="hd-lbl hd-bottom">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.4" fill="none"/><path d="M2.5 7.5h11M8 8v6M5.5 11.5l2.5-3.5 2.5 3.5" stroke="currentColor" stroke-width="1.3" fill="none"/></svg>
+              ROAD
+            </span>
+            <div class="hd-grid">
+              <div class="hd-ring hd-ring-1"></div>
+              <div class="hd-ring hd-ring-2"></div>
+              <div class="hd-ring hd-ring-3"></div>
+              <div class="hd-axis hd-axis-x"></div>
+              <div class="hd-axis hd-axis-y"></div>
+              <div class="handling-dot"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="custom-section">
+          <div class="custom-title">CUSTOMIZATION RATING</div>
+          <div class="custom-row">
+            <div class="custom-rating">
+              <div class="seg"></div><div class="seg"></div><div class="seg"></div><div class="seg"></div><div class="seg"></div>
+              <div class="seg"></div><div class="seg"></div><div class="seg"></div><div class="seg"></div><div class="seg"></div>
+            </div>
+            <span class="custom-rating-val">5/10</span>
+          </div>
+        </div>
       </div>
 
       <div class="car-tag-anchor">
@@ -323,19 +330,125 @@ export class CarSelectScreen {
         </svg>
       </button>
 
+      <div class="car-status-live" aria-live="polite"></div>
+
+      <div class="garage-upgrades-tray" inert>
+        <div class="tray-head">
+          <span class="tray-title">PERFORMANCE UPGRADES</span>
+          <span class="tray-bank">BANK <strong class="upgrades-bank-val">RS 0</strong></span>
+        </div>
+        <div class="upg-list">${upgMarkup}</div>
+        <div class="bias-box">
+          <div class="bias-head">
+            <label class="bias-label" for="handling-bias-slider">HANDLING BIAS</label>
+            <span class="bias-val">BALANCED</span>
+          </div>
+          <input
+            type="range"
+            id="handling-bias-slider"
+            class="bias-slider"
+            min="-1"
+            max="1"
+            step="0.1"
+            value="0"
+            aria-describedby="handling-bias-hint"
+          />
+          <div class="bias-ends" aria-hidden="true"><span>RACE</span><span>CENTER</span><span>DRIFT</span></div>
+          <div id="handling-bias-hint" class="bias-hint">Install Suspension Tier 1 to unlock tuning</div>
+        </div>
+      </div>
+
+      <div class="studio-tray" inert>
+        <div class="studio-cat-tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Customization categories">
+          <button type="button" role="tab" id="studio-cat-paint" class="studio-cat-tab" data-cat="paint" aria-selected="true" focusgroupstart>BODY PAINT</button>
+          <button type="button" role="tab" id="studio-cat-livery" class="studio-cat-tab" data-cat="livery" aria-selected="false" tabindex="-1">LIVERY WRAP</button>
+          <button type="button" role="tab" id="studio-cat-underglow" class="studio-cat-tab" data-cat="underglow" aria-selected="false" tabindex="-1">NEON UNDERGLOW</button>
+          <button type="button" role="tab" id="studio-cat-horn" class="studio-cat-tab" data-cat="horn" aria-selected="false" tabindex="-1">HORN &amp; SOUND</button>
+        </div>
+
+        <div class="studio-cat-panels">
+          <div role="tabpanel" class="studio-cat-panel" data-cat-panel="paint" aria-labelledby="studio-cat-paint" tabindex="0">
+            <div class="swatch-grid paint-grid">${paintMarkup}</div>
+          </div>
+          <div role="tabpanel" class="studio-cat-panel" data-cat-panel="livery" aria-labelledby="studio-cat-livery" hidden="until-found">
+            <div class="chip-grid">${liveryMarkup}</div>
+          </div>
+          <div role="tabpanel" class="studio-cat-panel" data-cat-panel="underglow" aria-labelledby="studio-cat-underglow" hidden="until-found">
+            <div class="swatch-grid glow-grid">${glowMarkup}</div>
+          </div>
+          <div role="tabpanel" class="studio-cat-panel" data-cat-panel="horn" aria-labelledby="studio-cat-horn" hidden="until-found">
+            <div class="horn-list">${hornMarkup}</div>
+          </div>
+        </div>
+      </div>
+
       <div class="car-actions">
-        <button type="button" class="car-select-go">
-          <span class="key-cap">✕</span>
-          <span class="go-text">SELECT</span>
-        </button>
         <button type="button" class="car-select-back">
           <span class="key-cap">ESC</span>
-          <span>BACK</span>
+          <span class="back-text">BACK</span>
         </button>
+
+        <div class="garage-dock">
+          <button type="button" class="car-select-go dock-tile dock-primary">
+            <span class="dock-icons" aria-hidden="true">
+              <svg class="dock-svg" viewBox="0 0 24 24">
+                <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/>
+                <circle cx="12" cy="12" r="2.2" fill="currentColor"/>
+                <path d="M4.2 10.5h15.6M12 14.2v6.2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+              <svg class="dock-svg dock-svg-play" viewBox="0 0 18 18">
+                <path d="M4 2.5L15 9 4 15.5Z" fill="currentColor"/>
+              </svg>
+            </span>
+            <span class="dock-label-row">
+              <span class="key-cap">✕</span>
+              <span class="go-text">DRIVE / SELECT</span>
+            </span>
+          </button>
+
+          <button type="button" id="garage-dock-upgrades" class="dock-tile dock-upgrades">
+            <span class="dock-icons" aria-hidden="true">
+              <svg class="dock-svg" viewBox="0 0 24 24">
+                <path d="M14.7 6.3a4.2 4.2 0 0 0-5.4 5.4L4.2 16.8a1.5 1.5 0 0 0 2.1 2.1l5.1-5.1a4.2 4.2 0 0 0 5.4-5.4l-2.3 2.3-2.1-2.1 2.3-2.3z" fill="currentColor"/>
+              </svg>
+              <span class="dock-sub upgrades-sub">STOCK</span>
+            </span>
+            <span class="dock-label-row">
+              <span class="key-cap dock-key">U</span>
+              <span>UPGRADES</span>
+            </span>
+          </button>
+
+          <button type="button" id="garage-dock-customize" class="dock-tile dock-customize">
+            <span class="dock-icons" aria-hidden="true">
+              <svg class="dock-svg" viewBox="0 0 24 24">
+                <path d="M12 3a9 9 0 0 0 0 18c1.5 0 2.5-1 2.5-2.2 0-.7-.3-1.2-.7-1.6-.4-.4-.6-.8-.6-1.3 0-.8.7-1.4 1.6-1.4h2.1A4.7 4.7 0 0 0 21 9.8C21 5.9 17 3 12 3z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/>
+                <circle cx="8" cy="9.5" r="1.3" fill="currentColor"/>
+                <circle cx="12" cy="7.5" r="1.3" fill="currentColor"/>
+                <circle cx="16" cy="9.5" r="1.3" fill="currentColor"/>
+              </svg>
+              <span class="dock-swatch-ring"></span>
+            </span>
+            <span class="dock-cue" hidden aria-hidden="true"></span>
+            <span class="dock-label-row">
+              <span class="key-cap dock-key customize-key-cap">C</span>
+              <span>CUSTOMIZE LOOK</span>
+              <span class="dock-new-badge" hidden>NEW</span>
+            </span>
+          </button>
+        </div>
       </div>
     `;
 
     parent.appendChild(this.root);
+
+    this.dragLayerEl = this.root.querySelector('.studio-drag-layer')!;
+    this.studioHeaderEl = this.root.querySelector('.studio-header')!;
+    this.studioVehTitleEl = this.root.querySelector('.studio-veh-title')!;
+    this.studioBankValEl = this.root.querySelector('.studio-bank-val')!;
+    this.studioCustomValEl = this.root.querySelector('.studio-custom-val')!;
+    this.rotateHintEl = this.root.querySelector('.studio-rotate-hint')!;
+    this.rotateTextEl = this.root.querySelector('.studio-rotate-text')!;
 
     this.panelEl = this.root.querySelector('.car-panel')!;
     this.brandEl = this.root.querySelector('.car-brand')!;
@@ -344,17 +457,6 @@ export class CarSelectScreen {
     this.bankValEl = this.root.querySelector('.car-bank-val')!;
     this.buildBadgeEl = this.root.querySelector('.car-build-badge')!;
     this.statusLiveEl = this.root.querySelector('.car-status-live')!;
-
-    this.tabButtons = {
-      stats: this.root.querySelector('button[data-tab="stats"]')!,
-      perf: this.root.querySelector('button[data-tab="perf"]')!,
-      style: this.root.querySelector('button[data-tab="style"]')!,
-    };
-    this.tabPanels = {
-      stats: this.root.querySelector('.car-tabpanel[data-panel="stats"]')!,
-      perf: this.root.querySelector('.car-tabpanel[data-panel="perf"]')!,
-      style: this.root.querySelector('.car-tabpanel[data-panel="style"]')!,
-    };
 
     const getStat = (name: string) => {
       const row = this.root.querySelector(`.car-stat[data-stat="${name}"]`)!;
@@ -373,6 +475,8 @@ export class CarSelectScreen {
     this.customSegs = this.root.querySelectorAll('.custom-rating .seg');
     this.customValEl = this.root.querySelector('.custom-rating-val')!;
 
+    this.upgradesTrayEl = this.root.querySelector('.garage-upgrades-tray')!;
+    this.upgradesBankValEl = this.root.querySelector('.upgrades-bank-val')!;
     const getUpg = (track: UpgradeTrack) => {
       const row = this.root.querySelector(`.upg-row[data-track="${track}"]`)!;
       const buyBtn = row.querySelector<HTMLButtonElement>('.upg-buy-btn')!;
@@ -391,6 +495,20 @@ export class CarSelectScreen {
     this.biasSlider = this.root.querySelector('#handling-bias-slider')!;
     this.biasValEl = this.root.querySelector('.bias-val')!;
     this.biasHintEl = this.root.querySelector('#handling-bias-hint')!;
+
+    this.studioTrayEl = this.root.querySelector('.studio-tray')!;
+    this.catTabButtons = {
+      paint: this.root.querySelector('#studio-cat-paint')!,
+      livery: this.root.querySelector('#studio-cat-livery')!,
+      underglow: this.root.querySelector('#studio-cat-underglow')!,
+      horn: this.root.querySelector('#studio-cat-horn')!,
+    };
+    this.catTabPanels = {
+      paint: this.root.querySelector('[data-cat-panel="paint"]')!,
+      livery: this.root.querySelector('[data-cat-panel="livery"]')!,
+      underglow: this.root.querySelector('[data-cat-panel="underglow"]')!,
+      horn: this.root.querySelector('[data-cat-panel="horn"]')!,
+    };
 
     this.root.querySelectorAll<HTMLButtonElement>('[data-slot="paint"]').forEach((b) => {
       this.paintBtns.set(b.dataset.id!, b);
@@ -424,27 +542,65 @@ export class CarSelectScreen {
       this.actions.onHandlingBias?.(this.getCurrentVehicle(), v);
     });
 
-    // Accessible tablist interaction (selection follows focus)
-    const tabOrder: readonly GarageTab[] = ['stats', 'perf', 'style'];
-    const tablist = this.root.querySelector('.car-tablist')!;
-    tablist.addEventListener('keydown', (ev) => {
+    // Accessible studio category tablist interaction
+    const catOrder: readonly StyleCategory[] = ['paint', 'livery', 'underglow', 'horn'];
+    const catTablist = this.root.querySelector('.studio-cat-tablist')!;
+    catTablist.addEventListener('keydown', (ev) => {
       const e = ev as KeyboardEvent;
-      const curIdx = tabOrder.indexOf(this.activeTab);
+      const curIdx = catOrder.indexOf(this.activeCategory);
       let nextIdx = -1;
-      if (e.key === 'ArrowRight') nextIdx = (curIdx + 1) % tabOrder.length;
-      else if (e.key === 'ArrowLeft') nextIdx = (curIdx - 1 + tabOrder.length) % tabOrder.length;
+      if (e.key === 'ArrowRight') nextIdx = (curIdx + 1) % catOrder.length;
+      else if (e.key === 'ArrowLeft') nextIdx = (curIdx - 1 + catOrder.length) % catOrder.length;
       else if (e.key === 'Home') nextIdx = 0;
-      else if (e.key === 'End') nextIdx = tabOrder.length - 1;
+      else if (e.key === 'End') nextIdx = catOrder.length - 1;
       if (nextIdx >= 0) {
         e.preventDefault();
-        const nextTab = tabOrder[nextIdx];
-        this.setActiveTab(nextTab, true);
+        this.setStyleCategory(catOrder[nextIdx], true);
       }
     });
-    for (const tabKey of tabOrder) {
-      this.tabButtons[tabKey].addEventListener('click', () => this.setActiveTab(tabKey, false));
-      this.tabPanels[tabKey].addEventListener('beforematch', () => this.setActiveTab(tabKey, false));
+    for (const catKey of catOrder) {
+      this.catTabButtons[catKey].addEventListener('click', () => this.setStyleCategory(catKey, false));
+      this.catTabPanels[catKey].addEventListener('beforematch', () => this.setStyleCategory(catKey, false));
     }
+
+    // Studio pointer-drag camera orbit
+    this.dragLayerEl.addEventListener('pointerdown', (e) => {
+      if (this.mode !== 'customize') return;
+      this.dragPointerId = e.pointerId;
+      this.dragLastX = e.clientX;
+      this.dragLastY = e.clientY;
+      this.dragMoved = 0;
+      this.dragLayerEl.classList.add('is-dragging');
+      try {
+        this.dragLayerEl.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore synthetic events */
+      }
+    });
+    this.dragLayerEl.addEventListener('pointermove', (e) => {
+      if (this.mode !== 'customize' || this.dragPointerId !== e.pointerId) return;
+      const dx = e.clientX - this.dragLastX;
+      const dy = e.clientY - this.dragLastY;
+      this.dragLastX = e.clientX;
+      this.dragLastY = e.clientY;
+      this.dragMoved += Math.hypot(dx, dy);
+      if (this.dragMoved > 6) {
+        this.rotateHintEl.classList.add('is-dismissed');
+      }
+      this.actions.onOrbitCamera?.(-dx * 0.0085, dy * 0.0055);
+    });
+    const endDrag = (e: PointerEvent) => {
+      if (this.dragPointerId !== e.pointerId) return;
+      this.dragPointerId = null;
+      this.dragLayerEl.classList.remove('is-dragging');
+      try {
+        this.dragLayerEl.releasePointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+    };
+    this.dragLayerEl.addEventListener('pointerup', endDrag);
+    this.dragLayerEl.addEventListener('pointercancel', endDrag);
 
     this.tagAnchorEl = this.root.querySelector('.car-tag-anchor')!;
     this.tagNameEl = this.root.querySelector('.car-tag-name')!;
@@ -452,14 +608,85 @@ export class CarSelectScreen {
     this.nextBtn = this.root.querySelector('button.car-arrow.next')!;
     this.adjBadgeBtn = this.root.querySelector('button.car-adj-badge')!;
 
+    this.dockEl = this.root.querySelector('.garage-dock')!;
     this.goBtn = this.root.querySelector('button.car-select-go')!;
+    this.dockUpgradesBtn = this.root.querySelector('#garage-dock-upgrades')!;
+    this.dockUpgradesSubEl = this.root.querySelector('.upgrades-sub')!;
+    this.dockCustomizeBtn = this.root.querySelector('#garage-dock-customize')!;
+    this.dockSwatchRingEl = this.root.querySelector('.dock-swatch-ring')!;
+    this.dockCueEl = this.root.querySelector('.dock-cue')!;
+    this.dockNewBadgeEl = this.root.querySelector('.dock-new-badge')!;
+    this.dockKeyEls = this.root.querySelectorAll('.dock-key');
+    this.customizeKeyCapEl = this.root.querySelector('.customize-key-cap')!;
     this.backBtn = this.root.querySelector('button.car-select-back')!;
+    this.backTextEl = this.backBtn.querySelector('.back-text')!;
+
+    this.loadStyleCueState();
 
     this.prevBtn.addEventListener('click', () => this.cycleCar(-1));
     this.nextBtn.addEventListener('click', () => this.cycleCar(1));
     this.adjBadgeBtn.addEventListener('click', () => this.selectAdjacent());
-    this.backBtn.addEventListener('click', () => this.onBackCb());
+    this.backBtn.addEventListener('click', () => {
+      if (!this.handleBack()) this.onBackCb();
+    });
     this.goBtn.addEventListener('click', () => this.confirmSelection());
+    this.dockUpgradesBtn.addEventListener('click', () => this.setMode('upgrades', true));
+    this.dockCustomizeBtn.addEventListener('click', () => this.setMode('customize', true));
+  }
+
+  private loadStyleCueState(): void {
+    try {
+      this.styleSeen = window.localStorage.getItem(STYLE_SEEN_KEY) === '1';
+      const rawPaints = window.localStorage.getItem(STYLE_SEEN_PAINTS_KEY);
+      if (rawPaints) {
+        const parsed: unknown = JSON.parse(rawPaints);
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (typeof item === 'string') this.seenAffordablePaints.add(item);
+          }
+        }
+      }
+    } catch {
+      /* private mode / unavailable storage */
+    }
+  }
+
+  private hasUnseenStyleCue(bankNow: number): boolean {
+    if (!this.styleSeen) return true;
+    for (const p of PAINT_CATALOG) {
+      if (
+        p.cost > 0 &&
+        bankNow >= p.cost &&
+        !this.store?.isCosmeticOwned('paint', p.id) &&
+        !this.seenAffordablePaints.has(p.id)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private markStyleCueSeen(): void {
+    this.styleSeen = true;
+    const bankNow = this.effectiveBank();
+    for (const p of PAINT_CATALOG) {
+      if (p.cost > 0 && bankNow >= p.cost) {
+        this.seenAffordablePaints.add(p.id);
+      }
+    }
+    try {
+      window.localStorage.setItem(STYLE_SEEN_KEY, '1');
+      window.localStorage.setItem(STYLE_SEEN_PAINTS_KEY, JSON.stringify([...this.seenAffordablePaints]));
+    } catch {
+      /* ignore private mode storage errors */
+    }
+  }
+
+  private syncStyleCue(): void {
+    const showCue = this.mode !== 'customize' && this.hasUnseenStyleCue(this.effectiveBank());
+    this.dockCueEl.hidden = !showCue;
+    this.dockNewBadgeEl.hidden = !showCue;
+    this.dockCustomizeBtn.classList.toggle('has-cue', showCue);
   }
 
   setStore(store: GarageStore): void {
@@ -481,19 +708,61 @@ export class CarSelectScreen {
     this.statusLiveEl.textContent = message;
   }
 
-  setActiveTab(tab: GarageTab, focusTab = false): void {
-    this.activeTab = tab;
-    for (const key of ['stats', 'perf', 'style'] as const) {
-      const selected = key === tab;
-      const btn = this.tabButtons[key];
-      const panel = this.tabPanels[key];
+  getMode(): GarageMode {
+    return this.mode;
+  }
+
+  setMode(mode: GarageMode, focusTarget = false): void {
+    this.mode = mode;
+    this.root.dataset.mode = mode;
+    this.panelEl.inert = mode === 'customize';
+    this.tagAnchorEl.inert = mode === 'customize';
+    this.adjBadgeBtn.inert = mode === 'customize';
+    this.dockEl.inert = mode !== 'hub';
+    this.upgradesTrayEl.inert = mode !== 'upgrades';
+    this.studioHeaderEl.inert = mode !== 'customize';
+    this.studioTrayEl.inert = mode !== 'customize';
+    this.dragLayerEl.inert = mode !== 'customize';
+
+    this.backTextEl.textContent = mode === 'hub' ? 'BACK' : 'BACK TO GARAGE';
+    if (mode === 'customize') {
+      this.markStyleCueSeen();
+      this.rotateHintEl.classList.remove('is-dismissed');
+      if (focusTarget) this.catTabButtons[this.activeCategory].focus();
+    } else if (mode === 'upgrades') {
+      if (focusTarget) {
+        const firstEnabled = UPGRADE_TRACKS.map((t) => this.upgRows[t].buyBtn).find((b) => !b.disabled);
+        (firstEnabled ?? this.backBtn).focus();
+      }
+    } else if (focusTarget) {
+      if (!this.goBtn.disabled) this.goBtn.focus();
+      else this.dockUpgradesBtn.focus();
+    }
+
+    this.syncStyleCue();
+    this.actions.onModeChange?.(mode);
+  }
+
+  handleBack(): boolean {
+    if (this.mode !== 'hub') {
+      this.setMode('hub', false);
+      return true;
+    }
+    return false;
+  }
+
+  setStyleCategory(cat: StyleCategory, focusTab = false): void {
+    this.activeCategory = cat;
+    for (const key of ['paint', 'livery', 'underglow', 'horn'] as const) {
+      const selected = key === cat;
+      const btn = this.catTabButtons[key];
+      const panel = this.catTabPanels[key];
       btn.setAttribute('aria-selected', selected ? 'true' : 'false');
       btn.tabIndex = selected ? 0 : -1;
       btn.toggleAttribute('focusgroupstart', selected);
       if (selected) {
         panel.removeAttribute('hidden');
-        if (key === 'stats') panel.tabIndex = 0;
-        else panel.removeAttribute('tabindex');
+        panel.tabIndex = 0;
         btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
         if (focusTab) btn.focus();
       } else {
@@ -509,7 +778,8 @@ export class CarSelectScreen {
     this.selectedIndex = idx >= 0 ? idx : 0;
     this.root.classList.toggle('hidden', !v);
     if (v) {
-      this.setActiveTab('stats', false);
+      this.setStyleCategory('paint', false);
+      this.setMode('hub', false);
       this.statusLiveEl.textContent = '';
       this.updateDisplay();
     }
@@ -583,6 +853,15 @@ export class CarSelectScreen {
     return this.store ? this.store.getBuild(v) : defaultVehicleBuild(v);
   }
 
+  private syncInputLabels(): void {
+    const isPad = this.input.lastSource === 'gamepad';
+    this.customizeKeyCapEl.textContent = isPad ? 'Y' : 'C';
+    this.rotateTextEl.textContent = this.input.gamepadConnected ? 'STICK / DRAG TO ROTATE' : 'DRAG TO ROTATE';
+    this.dockKeyEls.forEach((el) => {
+      el.hidden = isPad && !el.classList.contains('customize-key-cap');
+    });
+  }
+
   updateDisplay(): void {
     const vKey = this.getCurrentVehicle();
     const build = this.buildFor(vKey);
@@ -590,11 +869,15 @@ export class CarSelectScreen {
     const cost = VEHICLE_COST[vKey];
     const bankNow = this.effectiveBank();
     const unlocked = this.isUnlocked(vKey);
+    const bankText = `RS ${bankNow.toLocaleString('en-PK')}`;
 
     this.brandEl.textContent = meta.brand;
     this.modelEl.textContent = meta.model;
     this.perfRatingEl.textContent = String(meta.perfRating);
-    this.bankValEl.textContent = `RS ${bankNow.toLocaleString('en-PK')}`;
+    this.bankValEl.textContent = bankText;
+    this.upgradesBankValEl.textContent = bankText;
+    this.studioBankValEl.textContent = bankText;
+    this.studioVehTitleEl.textContent = `${meta.brand} ${meta.model}`;
 
     const totalTiers = build.engine + build.nitrous + build.handling + build.armor;
     const maxHp = maxIntegrityForBuild(build);
@@ -603,6 +886,7 @@ export class CarSelectScreen {
       : `UNLOCK RS ${cost.toLocaleString('en-PK')}`;
     this.buildBadgeEl.classList.toggle('is-tuned', unlocked && totalTiers > 0);
     this.buildBadgeEl.classList.toggle('is-locked', !unlocked);
+    this.dockUpgradesSubEl.textContent = unlocked ? (totalTiers > 0 ? `${totalTiers}/12` : 'STOCK') : 'LOCKED';
 
     const setStat = (key: 'power' | 'highSpeed' | 'acceleration' | 'nitrous', value: number) => {
       const clamped = Math.max(0, Math.min(10, value));
@@ -626,8 +910,15 @@ export class CarSelectScreen {
       seg.classList.toggle('on', idx < custom);
     });
     this.customValEl.textContent = `${custom}/10`;
+    this.studioCustomValEl.textContent = `${custom}/10`;
 
-    // Sync UPGRADES tab
+    const paintHexCss = `#${meta.paintHex.toString(16).padStart(6, '0')}`;
+    this.dockSwatchRingEl.style.setProperty('--swatch-col', paintHexCss);
+    this.dockSwatchRingEl.style.backgroundColor = paintHexCss;
+    this.syncInputLabels();
+    this.syncStyleCue();
+
+    // Sync UPGRADES tray
     for (const track of UPGRADE_TRACKS) {
       const row = this.upgRows[track];
       const tier = build[track];
@@ -660,7 +951,7 @@ export class CarSelectScreen {
         ? 'Install Suspension Tier 1 to unlock tuning'
         : 'Drag toward RACE for grip or DRIFT for slide angle';
 
-    // Sync STYLE tab swatches & chips
+    // Sync STUDIO CUSTOMIZE tray swatches & chips
     const syncCosmeticButtons = (
       map: Map<string, HTMLButtonElement>,
       slot: CosmeticSlot,
@@ -679,7 +970,15 @@ export class CarSelectScreen {
 
         const tagEl = btn.querySelector('.swatch-tag, .chip-cost');
         if (tagEl) {
-          tagEl.textContent = equipped ? 'ON' : owned ? 'OWNED' : c === 0 ? metaInfo.freeTag : `RS ${c}`;
+          tagEl.textContent = equipped
+            ? slot === 'paint'
+              ? 'SELECTED'
+              : 'ON'
+            : owned
+              ? 'OWNED'
+              : c === 0
+                ? metaInfo.freeTag
+                : `RS ${c}`;
         }
         btn.setAttribute(
           'aria-label',
@@ -719,8 +1018,8 @@ export class CarSelectScreen {
 
     const goTextEl = this.goBtn.querySelector('.go-text');
     if (unlocked) {
-      if (goTextEl) goTextEl.textContent = 'SELECT';
-      else this.goBtn.textContent = 'SELECT';
+      if (goTextEl) goTextEl.textContent = 'DRIVE / SELECT';
+      else this.goBtn.textContent = 'DRIVE / SELECT';
       this.goBtn.disabled = false;
       this.goBtn.classList.remove('locked');
     } else {
@@ -743,7 +1042,7 @@ export class CarSelectScreen {
     if (proj.activeAnchor.visible) {
       const minX = isPortraitMobile ? 86 : Math.min(vw * 0.54, 420);
       const maxX = vw - (isPortraitMobile ? 86 : 120);
-      const maxY = isPortraitMobile ? vh * 0.42 : vh * 0.56;
+      const maxY = isPortraitMobile ? vh * 0.42 : vh * 0.54;
       const x = Math.max(minX, Math.min(maxX, proj.activeAnchor.x));
       const y = Math.max(82, Math.min(maxY, proj.activeAnchor.y));
       this.tagAnchorEl.style.left = `${x.toFixed(1)}px`;
@@ -756,7 +1055,7 @@ export class CarSelectScreen {
 
     if (proj.adjacentAnchor.visible) {
       const minX = isPortraitMobile ? 40 : vw * 0.45;
-      const maxY = isPortraitMobile ? vh * 0.44 : vh - 90;
+      const maxY = isPortraitMobile ? vh * 0.42 : vh - 130;
       const x = Math.max(minX, Math.min(vw - 36, proj.adjacentAnchor.x));
       const y = Math.max(80, Math.min(maxY, proj.adjacentAnchor.y));
       this.adjBadgeBtn.style.left = `${x.toFixed(1)}px`;
@@ -778,18 +1077,50 @@ export class CarSelectScreen {
   pollInput(): void {
     if (!this.visible) return;
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-    const inPanel = activeEl instanceof HTMLElement && this.panelEl.contains(activeEl);
+    const inTrayOrPanel =
+      activeEl instanceof HTMLElement &&
+      (this.panelEl.contains(activeEl) ||
+        this.upgradesTrayEl.contains(activeEl) ||
+        this.studioTrayEl.contains(activeEl));
+
+    this.syncInputLabels();
+
+    if (this.mode === 'customize') {
+      const stick = this.input.getRightStick();
+      if (Math.abs(stick.x) > 0.01 || Math.abs(stick.y) > 0.01) {
+        this.rotateHintEl.classList.add('is-dismissed');
+        this.actions.onOrbitCamera?.(stick.x * 0.045, -stick.y * 0.025);
+      }
+    }
+
+    if (this.input.consumeCustomize()) {
+      this.setMode(this.mode === 'customize' ? 'hub' : 'customize', false);
+    }
+    if (this.input.consumeUpgrades()) {
+      this.setMode(this.mode === 'upgrades' ? 'hub' : 'upgrades', false);
+    }
 
     const nav = this.input.consumeMenuNav();
-    if (nav !== 0 && !(inPanel && activeEl.matches('input, [role="tab"]'))) {
+    if (nav !== 0 && this.mode !== 'customize' && !(inTrayOrPanel && activeEl.matches('input, [role="tab"]'))) {
       this.cycleCar(nav);
     }
+
     const confirm = this.input.consumeConfirm();
-    if (confirm && !(inPanel && activeEl.matches('button, input'))) {
+    const blockConfirm =
+      this.mode !== 'hub' ||
+      (activeEl instanceof HTMLElement &&
+        (activeEl.matches('input, [role="tab"]') ||
+          activeEl === this.dockUpgradesBtn ||
+          activeEl === this.dockCustomizeBtn ||
+          activeEl === this.backBtn ||
+          this.upgradesTrayEl.contains(activeEl) ||
+          this.studioTrayEl.contains(activeEl)));
+    if (confirm && !blockConfirm) {
       this.confirmSelection();
     }
+
     if (this.input.consumeBack()) {
-      this.onBackCb();
+      if (!this.handleBack()) this.onBackCb();
     }
   }
 }

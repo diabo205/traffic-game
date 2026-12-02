@@ -368,8 +368,17 @@ export class Renderer {
       this.garage.update(0);
       this.gl.toneMappingExposure = this.garage.exposure;
     } else {
+      this.garage.setCustomizeMode(false);
       this.gl.toneMappingExposure = LIGHTING[this.timeOfDay].exposure;
     }
+  }
+
+  setGarageCustomizeMode(active: boolean): void {
+    this.garage.setCustomizeMode(active);
+  }
+
+  nudgeGarageOrbit(deltaYaw: number, deltaPitch: number): void {
+    this.garage.nudgeOrbit(deltaYaw, deltaPitch);
   }
 
   setGarageVehicle(vehicle: PlayerVehicle, adjacentVehicle?: PlayerVehicle): void {
