@@ -26,10 +26,10 @@ export interface KarachiFmOptions {
 }
 
 const TUNE_TIMEOUT_MS = 7000;
-const BUS_GAIN_NORMAL = 0.48;
-const BUS_GAIN_DUCKED = 0.16;
-const DIRECT_VOL_NORMAL = 0.40;
-const DIRECT_VOL_DUCKED = 0.14;
+const BUS_GAIN_NORMAL = 0.18;
+const BUS_GAIN_DUCKED = 0.06;
+const DIRECT_VOL_NORMAL = 0.13;
+const DIRECT_VOL_DUCKED = 0.045;
 
 /**
  * Live Pakistani FM radio tuner backed by Radio Browser API streams and curated presets.
@@ -441,7 +441,7 @@ export class KarachiFm {
     bp.Q.value = 1.6;
     const g = this.ctx.createGain();
     g.gain.setValueAtTime(0.001, t);
-    g.gain.exponentialRampToValueAtTime(0.20, t + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.10, t + 0.015);
     g.gain.exponentialRampToValueAtTime(0.0008, t + 0.095);
     src.connect(bp).connect(g).connect(this.fmFilter);
     src.start(t, Math.random() * 1.4);
