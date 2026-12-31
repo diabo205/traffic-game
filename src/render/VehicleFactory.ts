@@ -5,6 +5,8 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { NpcKind, PlayerVehicle } from '../sim/types';
 import { PAINT_CATALOG, UNDERGLOW_CATALOG } from '../sim/upgrades';
 import type { VehicleBuild } from '../sim/upgrades';
+import { addSurfAttribute, getSurf, pbrPlain, pbrVertexMaterial, reflectionsOnly, setReflection, setSurf } from './pbr';
+import type { Surf } from './pbr';
 import {
   contactShadowTexture,
   headlightPoolTexture,
@@ -28,6 +30,18 @@ import {
 
 export type VisualKind = NpcKind | PlayerVehicle | 'police';
 
+/** Values the Alto's exporter lost (it wrote roughness 0 almost everywhere). */
+const ALTO_SURF: Readonly<Record<string, Surf>> = {
+  Interior1Mtl: [0.75, 0],
+  SideSkirtTrim1Mtl: [0.6, 0],
+  RbumpTrim1Mtl: [0.6, 0],
+  Chrome1Mtl: [0.15, 1],
+  RlGlass1Mtl: [0.06, 0],
+  // One shared texture and mesh for both, so one value: matte, as shiny rubber looks wrong.
+  Tyres1Mtl: [0.95, 0],
+  Rims1Mtl: [0.95, 0],
+};
+
 export interface VehicleVisual {
   kind: VisualKind;
   root: THREE.Group;
@@ -40,6 +54,8 @@ export interface VehicleVisual {
   setHeadlights(level: number, pool?: boolean): void;
   /** Apply paint, livery texture, and ground underglow for an upgraded player build. */
   applyBuild(build: VehicleBuild, defaultPaintHex?: number): void;
+  /** Surroundings reflected by paint, glass and chrome (no effect on low-spec materials). */
+  setReflection(tex: THREE.Texture): void;
 }
 
 /** glTF UVs expect flipY=false; canvas textures default to true. Cached clone. */
@@ -376,6 +392,7 @@ function mergeMeshesVC(
       cols[i * 3 + 2] = c.b;
     }
     g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    addSurfAttribute(g, getSurf(mat));
     geos.push(g);
   }
   const merged = mergeGeometries(geos, false);
@@ -415,7 +432,7 @@ function preparePaintLiveryMesh(mesh: THREE.Mesh): void {
  * Samples Top/Hood/Roof (y), Sides (x), and Front/Rear (z) cleanly with mipmap-safe gradients.
  */
 function attachTriplanarLivery(
-  mat: THREE.MeshLambertMaterial,
+  mat: THREE.MeshLambertMaterial | THREE.MeshStandardMaterial,
   boxMin: THREE.Vector3,
   boxMax: THREE.Vector3,
 ): void {
@@ -426,6 +443,7 @@ function attachTriplanarLivery(
   mat.userData.liveryUniforms = uniforms;
   mat.customProgramCacheKey = () => 'kt3d-triplanar-livery-v1';
   mat.onBeforeCompile = (shader) => {
+    if (mat instanceof THREE.MeshStandardMaterial) shader.fragmentShader = reflectionsOnly(shader.fragmentShader);
     shader.uniforms.uBoxMin = uniforms.uBoxMin;
     shader.uniforms.uBoxMax = uniforms.uBoxMax;
     shader.vertexShader = shader.vertexShader
@@ -616,6 +634,39 @@ function finalize(p: Proto, keepWheels: boolean): void {
   }
 }
 
+type PaintMaterial = THREE.MeshLambertMaterial | THREE.MeshPhysicalMaterial;
+
+/** Lights, glows and shadows are drawn unlit or emissive and stay as they are. */
+const UNLIT_PARTS = new Set(['brake', 'hazard', 'head', 'beam', 'pool', 'underglow', 'contactShadow']);
+
+/** Swap one vehicle's Lambert materials for physically based ones. Materials are per vehicle, as each may reflect a different place. */
+function upgradeToPbr(root: THREE.Object3D): void {
+  const swapped = new Map<THREE.Material, THREE.Material>();
+  root.traverse((o) => {
+    if (!(o instanceof THREE.Mesh) || UNLIT_PARTS.has(o.name)) return;
+    const old = o.material as THREE.Material;
+    if (!(old instanceof THREE.MeshLambertMaterial)) return;
+    let mat = swapped.get(old);
+    if (!mat) {
+      const [roughness, metalness] = getSurf(old);
+      if (old === vcLambert()) {
+        mat = pbrVertexMaterial();
+      } else if (old.name === 'paint') {
+        // Satin base under a glossy lacquer, like real car paint.
+        mat = new THREE.MeshPhysicalMaterial({ color: old.color, roughness: 0.5, metalness: 0.1, clearcoat: 1, clearcoatRoughness: 0.07 });
+      } else {
+        mat = pbrPlain({
+          color: old.color, map: old.map, transparent: old.transparent, opacity: old.opacity, alphaTest: old.alphaTest,
+          emissive: old.emissive, emissiveIntensity: old.emissiveIntensity, flatShading: old.flatShading, roughness, metalness,
+        });
+      }
+      mat.name = old.name;
+      swapped.set(old, mat);
+    }
+    o.material = mat;
+  });
+}
+
 function bind(kind: VisualKind, root: THREE.Group, wheelRadius: number): VehicleVisual {
   const body = root.children[0] as THREE.Group;
   const find = (n: string) => body.children.find((c) => c.name === n) as THREE.Mesh | undefined;
@@ -661,10 +712,15 @@ function bind(kind: VisualKind, root: THREE.Group, wheelRadius: number): Vehicle
         if (showPool) poolMesh.material = (level >= 2 && pool) ? M.poolBright() : M.poolDim();
       }
     },
+    setReflection(tex) {
+      root.traverse((o) => {
+        if (o instanceof THREE.Mesh) setReflection(o.material as THREE.Material, tex);
+      });
+    },
     applyBuild(build, defaultPaintHex) {
       if (paintMesh) {
         if (!paintCloned) {
-          const cloned = (paintMesh.material as THREE.MeshLambertMaterial).clone();
+          const cloned = (paintMesh.material as PaintMaterial).clone();
           paintMesh.geometry.computeBoundingBox();
           const bb = paintMesh.geometry.boundingBox;
           const bMin = bb ? bb.min : new THREE.Vector3(-1, 0, -2);
@@ -673,7 +729,7 @@ function bind(kind: VisualKind, root: THREE.Group, wheelRadius: number): Vehicle
           paintMesh.material = cloned;
           paintCloned = true;
         }
-        const mat = paintMesh.material as THREE.MeshLambertMaterial;
+        const mat = paintMesh.material as PaintMaterial;
         const paintOpt = build.paint !== 'stock' ? PAINT_CATALOG.find((c) => c.id === build.paint) : undefined;
         const targetHex = paintOpt ? paintOpt.hex : (defaultPaintHex ?? initialPaintHex);
         if (build.livery === 'none') {
@@ -750,6 +806,9 @@ export class VehicleFactory {
   /** Blender/GLTF .glb models; procedural fallback if missing. */
   private models = new Map<string, THREE.Group>();
 
+  /** `pbr`: give player and garage vehicles physically based materials (high tier). */
+  constructor(private readonly pbr = false) {}
+
   /** Load all .glb assets and warm shared textures up front. */
   async preload(): Promise<void> {
     await MeshoptDecoder.ready;
@@ -796,6 +855,7 @@ export class VehicleFactory {
       this.protos.set(key, proto);
     }
     const v = bind(kind, proto.root.clone(true), proto.wheelRadius);
+    if (keepWheels && this.pbr) upgradeToPbr(v.root);
     if (keepWheels) v.setHeadlights(1, false);
     return v;
   }
@@ -854,10 +914,12 @@ export class VehicleFactory {
       const color = overrideMap ? new THREE.Color('#ffffff') : override !== undefined ? new THREE.Color(override) : m.color;
       const opacity = m.opacity >= 0.99 ? 1 : m.opacity;
       const transparent = m.transparent || opacity < 1;
+      const surf: Surf = ALTO_SURF[m.name] ?? [Math.max(0.05, m.roughness), m.metalness];
       const key =
         m.name === 'paint' || overrideMap || override !== undefined
           ? `name:${m.name}`
-          : `mat:${map?.uuid ?? 'none'}:${color.getHexString()}:${transparent ? 1 : 0}:${opacity.toFixed(3)}:${m.alphaTest.toFixed(3)}`;
+          : `mat:${map?.uuid ?? 'none'}:${color.getHexString()}:${transparent ? 1 : 0}:${opacity.toFixed(3)}:${m.alphaTest.toFixed(3)}:${map || transparent ? '' : surf.join(',')}`;
+      // Textured parts must share a material per texture: wheels only keep their texture when every piece matches.
       let lm = mats.get(key);
       if (!lm) {
         lm = new THREE.MeshLambertMaterial({
@@ -868,6 +930,7 @@ export class VehicleFactory {
           alphaTest: m.alphaTest,
           name: m.name,
         });
+        setSurf(lm, surf);
         mats.set(key, lm);
       }
       o.material = lm;

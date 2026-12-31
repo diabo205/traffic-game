@@ -17,6 +17,7 @@ import {
   NPC_ROUTE_BOARDS,
   NPC_TRUCK_CABS,
 } from './VehicleFactory';
+import { addSurfAttribute, getSurf, pbrPlain, pbrVertexMaterial, setReflection } from './pbr';
 import type { RawProto, VehicleFactory } from './VehicleFactory';
 
 function isAuxiliaryMesh(o: THREE.Mesh, raw: RawProto): boolean {
@@ -91,6 +92,7 @@ function prepNonIndexedVC(
   space: THREE.Object3D,
   meshes: THREE.Mesh[],
   forceWhite = false,
+  surf = false,
 ): THREE.BufferGeometry | null {
   if (meshes.length === 0) return null;
   space.updateMatrixWorld(true);
@@ -115,6 +117,7 @@ function prepNonIndexedVC(
       cols[i * 3 + 2] = c.b;
     }
     g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    if (surf) addSurfAttribute(g, getSurf(mat));
     geos.push(g);
   }
   const merged = mergeGeometries(geos, false);
@@ -165,7 +168,7 @@ function prepTexturedAtlasGeo(
   return merged;
 }
 
-function tinyFallbackGeo(): THREE.BufferGeometry {
+function tinyFallbackGeo(surf = false): THREE.BufferGeometry {
   const g = new THREE.BoxGeometry(0.01, 0.01, 0.01).toNonIndexed();
   const count = g.getAttribute('position').count;
   const cols = new Float32Array(count * 3).fill(1);
@@ -173,6 +176,7 @@ function tinyFallbackGeo(): THREE.BufferGeometry {
   for (const k of Object.keys(g.attributes)) {
     if (k !== 'position' && k !== 'normal' && k !== 'color') g.deleteAttribute(k);
   }
+  if (surf) addSurfAttribute(g, [0.85, 0]);
   return g;
 }
 
@@ -254,6 +258,7 @@ export class NpcTrafficBatch {
   private poolDirty = true;
 
   constructor(factory: VehicleFactory, lowSpec = false) {
+    const pbr = !lowSpec;
     // 1. Build 1024x1024 shelf-packed NPC art atlas (flipY=false matches glTF UVs).
     const atlasW = 1024;
     const atlasH = 1024;
@@ -406,10 +411,10 @@ export class NpcTrafficBatch {
         // Paint shell is only split once per kind (except variants whose paint shell geometry differs? No, same base model per kind!)
         if (vi === 0 || kind === 'car' || kind === 'cart' || kind === 'rickshaw' || kind === 'minibus' || kind === 'truck') {
           if (vi === 0) {
-            paintGids.push(addBodyGeo(prepNonIndexedVC(raw.body, paintMeshes, true) ?? tinyFallbackGeo()));
+            paintGids.push(addBodyGeo(prepNonIndexedVC(raw.body, paintMeshes, true, pbr) ?? tinyFallbackGeo(pbr)));
           }
         }
-        fixedGids.push(addBodyGeo(prepNonIndexedVC(raw.body, fixedMeshes, false) ?? tinyFallbackGeo()));
+        fixedGids.push(addBodyGeo(prepNonIndexedVC(raw.body, fixedMeshes, false, pbr) ?? tinyFallbackGeo(pbr)));
         if (artEntries.length > 0) {
           artGids.push(addArtGeo(prepTexturedAtlasGeo(raw.body, artEntries) ?? tinyFallbackGeo()));
         }
@@ -434,8 +439,9 @@ export class NpcTrafficBatch {
     }
 
     // 3. Allocate BatchedMeshes & InstancedMeshes.
-    const bodyMat = new THREE.MeshLambertMaterial({ color: '#ffffff', vertexColors: true, flatShading: true });
-    const artMat = new THREE.MeshLambertMaterial({ color: '#ffffff', map: this.atlasTex, vertexColors: true, flatShading: true });
+    const bodyMat = pbr ? pbrVertexMaterial() : new THREE.MeshLambertMaterial({ color: '#ffffff', vertexColors: true, flatShading: true });
+    const artParams = { color: '#ffffff', map: this.atlasTex, vertexColors: true, flatShading: true };
+    const artMat = pbr ? pbrPlain({ ...artParams, roughness: 0.5, metalness: 0.05 }) : new THREE.MeshLambertMaterial(artParams);
     const lightMat = new THREE.MeshBasicMaterial({ color: '#ffffff' });
     this.ownedMats.push(bodyMat, artMat, lightMat);
 
@@ -748,6 +754,11 @@ export class NpcTrafficBatch {
       this.poolMesh.instanceMatrix.needsUpdate = true;
       this.poolDirty = false;
     }
+  }
+
+  /** Surroundings reflected by paint, glass and chrome (high tier only). */
+  setReflection(tex: THREE.Texture): void {
+    for (const m of this.ownedMats) setReflection(m, tex);
   }
 
   dispose(): void {

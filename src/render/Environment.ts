@@ -48,7 +48,7 @@ export class Environment {
   private redLight = new THREE.MeshBasicMaterial({ color: '#ff1a1a' });
   private blueLight = new THREE.MeshBasicMaterial({ color: '#1a4dff' });
   private water: THREE.MeshPhongMaterial | null = null;
-  private facadeMats: THREE.MeshLambertMaterial[] = [];
+  private facadeMats: THREE.Material[] = [];
   private litSigns: THREE.MeshLambertMaterial[] = [];
   private ownedTex: THREE.Texture[] = [];
   private roadblockPolice: VehicleVisual[] = [];
