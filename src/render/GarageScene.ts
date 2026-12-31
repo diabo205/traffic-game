@@ -355,6 +355,7 @@ export class GarageScene {
   private readonly rimLight: THREE.DirectionalLight;
   private readonly magentaLight: THREE.PointLight;
   private readonly cyanLight: THREE.PointLight;
+  private readonly reflections = new Map<TimeOfDay, THREE.WebGLRenderTarget>();
   private readonly skylightMat: THREE.MeshBasicMaterial;
   private readonly magentaBarMat: THREE.MeshBasicMaterial;
   private readonly cyanBarMat: THREE.MeshBasicMaterial;
@@ -849,6 +850,22 @@ export class GarageScene {
     this.syncHeroFloorGlow();
     this.applyHeadlights();
     this.syncHeroFloorGlow();
+  }
+
+  /** Let the cars reflect the garage: render it (without them) into a small map, once per time of day. */
+  updateReflections(gl: THREE.WebGLRenderer): void {
+    let rt = this.reflections.get(this.timeOfDay);
+    if (!rt) {
+      const hidden = [this.heroGroup, this.adjGroup, this.heroGlowMesh, this.adjGlowMesh];
+      const was = hidden.map((o) => o.visible);
+      hidden.forEach((o) => (o.visible = false));
+      const pmrem = new THREE.PMREMGenerator(gl);
+      rt = pmrem.fromScene(this.scene, 0.01, 0.1, 80, { position: new THREE.Vector3(0, 1.2, 0) });
+      pmrem.dispose();
+      hidden.forEach((o, i) => (o.visible = was[i]));
+      this.reflections.set(this.timeOfDay, rt);
+    }
+    for (const { visual } of this.pool.values()) visual.setReflection(rt.texture);
   }
 
   private applyHeadlights(): void {

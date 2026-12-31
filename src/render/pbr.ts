@@ -131,3 +131,59 @@ export function pbrSurface(params: THREE.MeshStandardMaterialParameters & { map:
   mat.customProgramCacheKey = () => 'pbrSurface';
   return mat;
 }
+
+/** Per-vertex [roughness, metalness], so merged vehicle parts keep glass, chrome and rubber apart. */
+export const SURF_ATTR = 'aSurf';
+export type Surf = readonly [roughness: number, metalness: number];
+/** Cloth, skin, crates: anything built in code without its own values. */
+const MATTE: Surf = [0.85, 0];
+
+export function setSurf(mat: THREE.Material, surf: Surf): void {
+  mat.userData.surf = surf;
+}
+
+export function getSurf(mat: THREE.Material): Surf {
+  return (mat.userData.surf as Surf | undefined) ?? MATTE;
+}
+
+export function addSurfAttribute(g: THREE.BufferGeometry, surf: Surf): void {
+  const n = g.getAttribute('position').count;
+  const a = new Float32Array(n * 2);
+  for (let i = 0; i < n; i++) {
+    a[i * 2] = surf[0];
+    a[i * 2 + 1] = surf[1];
+  }
+  g.setAttribute(SURF_ATTR, new THREE.BufferAttribute(a, 2));
+}
+
+/** Vertex-coloured standard material that reads `SURF_ATTR`. */
+export function pbrVertexMaterial(): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({ color: '#ffffff', vertexColors: true, flatShading: true });
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\nattribute vec2 ${SURF_ATTR};\nvarying vec2 vSurf;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvSurf = ${SURF_ATTR};`);
+    shader.fragmentShader = reflectionsOnly(shader.fragmentShader)
+      .replace('#include <common>', '#include <common>\nvarying vec2 vSurf;')
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vSurf.x;')
+      .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vSurf.y;');
+  };
+  mat.customProgramCacheKey = () => 'pbrVertex';
+  return mat;
+}
+
+/** Standard material that takes sky reflections but leaves ambient light to the hemisphere light. */
+export function pbrPlain(params: THREE.MeshStandardMaterialParameters): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial(params);
+  mat.onBeforeCompile = (shader) => {
+    shader.fragmentShader = reflectionsOnly(shader.fragmentShader);
+  };
+  mat.customProgramCacheKey = () => 'pbrPlain';
+  return mat;
+}
+
+export function setReflection(mat: THREE.Material, tex: THREE.Texture): void {
+  if (!(mat instanceof THREE.MeshStandardMaterial) || mat.envMap === tex) return;
+  if (!mat.envMap) mat.needsUpdate = true;
+  mat.envMap = tex;
+}

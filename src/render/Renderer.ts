@@ -346,7 +346,7 @@ export class Renderer {
     lowSpec: boolean,
     opts?: { preserveDrawingBuffer?: boolean },
   ): Promise<Renderer> {
-    const factory = new VehicleFactory();
+    const factory = new VehicleFactory(!lowSpec);
     await factory.preload();
     return new Renderer(container, factory, lowSpec, opts);
   }
@@ -441,8 +441,14 @@ export class Renderer {
     this.rain.setEnabled(tod === 'monsoon');
     this.birds.mesh.visible = tod !== 'monsoon' && tod !== 'night';
     this.env?.setTimeOfDay?.(tod);
-    if (!this.lowSpec && this.env?.setEnvironmentMap) this.env.setEnvironmentMap(this.skyReflection(tod));
+    if (!this.lowSpec) {
+      const sky = this.skyReflection(tod);
+      this.env?.setEnvironmentMap?.(sky);
+      this.npcBatch.setReflection(sky);
+      this.player?.setReflection(sky);
+    }
     this.garage.setTimeOfDay(tod);
+    if (!this.lowSpec) this.garage.updateReflections(this.gl);
     this.gl.toneMappingExposure = this.garageMode ? this.garage.exposure : p.exposure;
   }
 
