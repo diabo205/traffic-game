@@ -8,6 +8,7 @@ import { Rng } from '../sim/rng';
 import { CITY_ARCHETYPE_COUNT, createCityFacadeAtlases } from './cityFacades';
 import { GROUND_FLOOR_H, makeCityFacadeMaterial, setFacadeTimeOfDay, STOREY_H } from './facadeMaterial';
 import { buildParkedBikeGeometry, PARKED_BIKE_COLORS } from './parkedBikes';
+import { facadeSurfaceAtlas, pbrSurface } from './pbr';
 import type { TimeOfDay } from './Renderer';
 import { buildSaddarLandmark } from './SaddarLandmarks';
 import { StreetDetail } from './StreetDetail';
@@ -454,9 +455,11 @@ export class CityScenery {
   private readonly ownedInsts: THREE.InstancedMesh[] = [];
   private readonly dirtyInsts = new Set<THREE.InstancedMesh>();
 
-  private facadeMat!: THREE.MeshLambertMaterial;
-  private roadMat!: THREE.MeshPhongMaterial;
-  private puddleMat!: THREE.MeshPhongMaterial;
+  private facadeMat!: THREE.MeshLambertMaterial | THREE.MeshStandardMaterial;
+  private roadMat!: THREE.MeshPhongMaterial | THREE.MeshStandardMaterial;
+  private puddleMat!: THREE.MeshPhongMaterial | THREE.MeshStandardMaterial;
+  /** High tier only: surfaces that reflect the sky map. */
+  private readonly pbrMats: THREE.MeshStandardMaterial[] = [];
   private shopSignMat!: THREE.MeshLambertMaterial;
   private bannerMat!: THREE.MeshLambertMaterial;
   private neonMats: THREE.MeshLambertMaterial[] = [];
@@ -613,13 +616,34 @@ export class CityScenery {
     return mat;
   }
 
+  /** Sky reflections for the physically based surfaces. */
+  setEnvironmentMap(tex: THREE.Texture): void {
+    for (const m of this.pbrMats) {
+      if (!m.envMap) m.needsUpdate = true;
+      m.envMap = tex;
+    }
+  }
+
+  private lambertOrPbr(params: THREE.MeshLambertMaterialParameters & { map: THREE.Texture }, strength: number): THREE.Material {
+    if (this.lowSpec) return new THREE.MeshLambertMaterial(params);
+    const mat = pbrSurface(params as THREE.MeshStandardMaterialParameters & { map: THREE.Texture }, strength);
+    this.pbrMats.push(mat);
+    return mat;
+  }
+
   setTimeOfDay(tod: TimeOfDay): void {
     setFacadeTimeOfDay(this.facadeMat, tod);
     if (this.roadMat) {
       const wet = tod === 'monsoon';
       this.roadMat.color.set(wet ? '#7e868e' : '#c9c7c2');
-      this.roadMat.specular.set(wet ? '#6a8298' : '#101010');
-      this.roadMat.shininess = wet ? 58 : 8;
+      if (this.roadMat instanceof THREE.MeshStandardMaterial) {
+        // Rain fills the grain: smoother and flatter.
+        this.roadMat.roughness = wet ? 0.24 : 0.85;
+        this.roadMat.normalScale.setScalar(wet ? 0.3 : 1);
+      } else {
+        this.roadMat.specular.set(wet ? '#6a8298' : '#101010');
+        this.roadMat.shininess = wet ? 58 : 8;
+      }
     }
     if (this.puddleMat) {
       const wet = tod === 'monsoon';
@@ -801,12 +825,17 @@ export class CityScenery {
         q.tri(center, [ax, 0, -az], [bx, 0, -bz], [cx * uvS, cz * uvS, ax * uvS, az * uvS, bx * uvS, bz * uvS], UP);
       }
     }
-    this.roadMat = new THREE.MeshPhongMaterial({
-      map: asphaltTexture(),
-      color: '#c9c7c2',
-      specular: '#101010',
-      shininess: 8,
-    });
+    if (this.lowSpec) {
+      this.roadMat = new THREE.MeshPhongMaterial({
+        map: asphaltTexture(),
+        color: '#c9c7c2',
+        specular: '#101010',
+        shininess: 8,
+      });
+    } else {
+      this.roadMat = pbrSurface({ map: asphaltTexture(), color: '#c9c7c2' }, 6);
+      this.pbrMats.push(this.roadMat);
+    }
     this.ownedMats.push(this.roadMat);
     const m = new THREE.Mesh(q.build(), this.roadMat);
     m.receiveShadow = true;
@@ -828,15 +857,13 @@ export class CityScenery {
     const merged = mergeGeometries(parts, false);
     parts.forEach((g) => g.dispose());
     if (!merged) return;
-    this.puddleMat = new THREE.MeshPhongMaterial({
-      color: '#65757e',
-      specular: '#d8eeff',
-      shininess: 98,
-      transparent: true,
-      opacity: 0.56,
-      polygonOffset: true,
-      polygonOffsetFactor: -4,
-    });
+    const film = { color: '#65757e', transparent: true, opacity: 0.56, polygonOffset: true, polygonOffsetFactor: -4 };
+    if (this.lowSpec) {
+      this.puddleMat = new THREE.MeshPhongMaterial({ ...film, specular: '#d8eeff', shininess: 98 });
+    } else {
+      this.puddleMat = new THREE.MeshStandardMaterial({ ...film, roughness: 0.08, metalness: 0 });
+      this.pbrMats.push(this.puddleMat);
+    }
     this.ownedMats.push(this.puddleMat);
     const mesh = new THREE.Mesh(merged, this.puddleMat);
     mesh.receiveShadow = true;
@@ -925,14 +952,14 @@ export class CityScenery {
     if (!cells) return;
     const geo = this.cellSurfaceGeo(cells, cells.filled, KERB_H + 0.02, 1 / 6, '#efe2c8');
     if (!geo) return;
-    const mat = new THREE.MeshLambertMaterial({
+    const mat = this.lambertOrPbr({
       color: '#ffffff',
       vertexColors: true,
       map: flagPavingTexture(),
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
-    });
+    }, 4.5);
     const m = new THREE.Mesh(geo, mat);
     m.receiveShadow = true;
     m.castShadow = false;
@@ -1905,7 +1932,8 @@ export class CityScenery {
     box.setAttribute('aBldgTrim', new THREE.InstancedBufferAttribute(attrTrim, 3));
 
     const { albedo, mask } = createCityFacadeAtlases(this.lowSpec);
-    this.facadeMat = makeCityFacadeMaterial(albedo, mask);
+    this.facadeMat = makeCityFacadeMaterial(albedo, mask, undefined, this.lowSpec ? null : facadeSurfaceAtlas(albedo, mask, CITY_ARCHETYPE_COUNT));
+    if (this.facadeMat instanceof THREE.MeshStandardMaterial) this.pbrMats.push(this.facadeMat);
     this.ownedGeos.push(box);
     this.ownedMats.push(this.facadeMat);
 
@@ -2453,10 +2481,10 @@ export class CityScenery {
       const merged = mergeGeometries(allDirt, false);
       allDirt.forEach((g) => g.dispose());
       if (merged) {
-        const mat = new THREE.MeshLambertMaterial({
+        const mat = this.lambertOrPbr({
           map: dirtTexture(),
           vertexColors: true,
-        });
+        }, 4);
         const m = new THREE.Mesh(merged, mat);
         m.receiveShadow = true;
         m.castShadow = false;

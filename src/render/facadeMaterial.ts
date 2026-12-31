@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { reflectionsOnly } from './pbr';
 
 /**
  * Lambert materials for instanced box buildings:
@@ -38,13 +39,18 @@ export function setFacadeTimeOfDay(mat: THREE.Material | null | undefined, tod: 
  *   - `aBldgGeom`  (vec4): (widthX, totalH, depthZ, storeysH)
  *   - `aBldgStyle` (vec4): (archetypeIdx 0..7, seed 0..100, bayWidth m, uniformUpper 0|1)
  *   - `aBldgTrim`  (vec3): linear RGB secondary trim/cornice color
+ * With `surface` (see `facadeSurfaceAtlas`) the walls become physically based:
+ * relief on plaster and frames, and glass that reflects the sky map.
  */
 export function makeCityFacadeMaterial(
   albedo: THREE.Texture,
   mask: THREE.Texture,
   key = 'cityFacadeV2',
-): THREE.MeshLambertMaterial {
-  const mat = new THREE.MeshLambertMaterial({ map: albedo });
+  surface: THREE.Texture | null = null,
+): THREE.MeshLambertMaterial | THREE.MeshStandardMaterial {
+  const mat = surface
+    ? new THREE.MeshStandardMaterial({ map: albedo, roughness: 1, metalness: 0 })
+    : new THREE.MeshLambertMaterial({ map: albedo });
   const nightUniform = { value: 0 };
   const maskUniform = { value: mask };
   const skyReflectUniform = { value: new THREE.Color(SKY_REFLECT_HEX.noon) };
@@ -55,6 +61,7 @@ export function makeCityFacadeMaterial(
     shader.uniforms.uNight = nightUniform;
     shader.uniforms.uMaskMap = maskUniform;
     shader.uniforms.uSkyReflect = skyReflectUniform;
+    if (surface) shader.uniforms.uSurfaceMap = { value: surface };
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -68,7 +75,8 @@ export function makeCityFacadeMaterial(
         flat varying vec3 vTrimCol;
         varying vec4 vFaceCoord;
         varying vec3 vViewTS;
-        varying vec2 vRoofXZ;`,
+        varying vec2 vRoofXZ;
+        flat varying vec3 vWallT;`,
       )
       .replace(
         '#include <begin_vertex>',
@@ -103,6 +111,7 @@ export function makeCityFacadeMaterial(
           vec3 wn = normalize(cfRot * objectNormal);
           vec3 wt = normalize(cfRot * localT);
           vec3 wb = normalize(cfRot * vec3(0.0, 1.0, 0.0));
+          vWallT = wt;
           vec3 cfRay = cfWorld.xyz - cameraPosition;
           vViewTS = vec3(dot(cfRay, wt), dot(cfRay, wb), dot(cfRay, wn));
         }`,
@@ -121,11 +130,14 @@ export function makeCityFacadeMaterial(
         varying vec4 vFaceCoord;
         varying vec3 vViewTS;
         varying vec2 vRoofXZ;
+        flat varying vec3 vWallT;
+        ${surface ? 'uniform sampler2D uSurfaceMap;' : ''}
         float cfHash(float n) { return fract(sin(n) * 43758.5453123); }`,
       )
       .replace(
         '#include <map_fragment>',
-        `{
+        `vec3 cfSurf = vec3(0.5, 0.5, 0.9);
+        {
           #if defined( USE_COLOR ) || defined( USE_COLOR_ALPHA )
             vec3 wallCol = vColor.rgb;
           #else
@@ -208,6 +220,7 @@ export function makeCityFacadeMaterial(
             vec3 tint = mix(vec3(1.0), wallCol, msk.r);
             tint = mix(tint, vTrimCol, msk.g);
             texel.rgb *= tint;
+            ${surface ? 'cfSurf = textureGrad(uSurfaceMap, cellUv, dFdx(cont), dFdy(cont)).rgb;' : ''}
 
             if (msk.b > 0.12) {
               vec3 vDir = normalize(vViewTS);
@@ -233,7 +246,7 @@ export function makeCityFacadeMaterial(
 
               float isGlassTower = step(2.5, archRow) * step(archRow, 3.5);
               float fresnel = mix(0.16, 0.62, pow(clamp(1.0 - abs(vDir.z), 0.0, 1.0), 2.5));
-              texel.rgb = mix(texel.rgb, uSkyReflect, fresnel * msk.b * mix(0.40, 0.76, isGlassTower));
+              texel.rgb = mix(texel.rgb, uSkyReflect, fresnel * msk.b * mix(0.40, 0.76, isGlassTower)${surface ? ' * 0.55' : ''});
 
               if (uNight > 0.001) {
                 float litProb = row < 0.0 ? 0.72 : 0.42;
@@ -270,8 +283,21 @@ export function makeCityFacadeMaterial(
         '#include <color_fragment>',
         '/* vColor applied selectively via wall mask in map_fragment */',
       );
+    if (surface) {
+      shader.fragmentShader = reflectionsOnly(shader.fragmentShader)
+        .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = roughness * cfSurf.b;')
+        .replace(
+          '#include <normal_fragment_maps>',
+          `{
+            vec2 cfSlope = cfSurf.xy * 2.0 - 1.0;
+            vec3 cfT = normalize((viewMatrix * vec4(vWallT, 0.0)).xyz);
+            vec3 cfB = cross(normal, cfT);
+            normal = normalize(cfT * cfSlope.x + cfB * cfSlope.y + normal * sqrt(max(0.05, 1.0 - dot(cfSlope, cfSlope))));
+          }`,
+        );
+    }
   };
-  mat.customProgramCacheKey = () => key;
+  mat.customProgramCacheKey = () => (surface ? `${key}:pbr` : key);
   return mat;
 }
 

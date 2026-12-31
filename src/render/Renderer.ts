@@ -30,6 +30,7 @@ interface Scenery {
   group: THREE.Group;
   visibleChunks?: number;
   setTimeOfDay?(tod: TimeOfDay): void;
+  setEnvironmentMap?(tex: THREE.Texture): void;
   update(time: number, x: number, z: number): void;
   dispose?(): void;
 }
@@ -183,6 +184,7 @@ const LIGHTING: Record<TimeOfDay, LightingPreset> = {
  * Interpolates between the previous and current sim tick by `alpha`.
  */
 export class Renderer {
+  private readonly skyMaps = new Map<TimeOfDay, THREE.WebGLRenderTarget>();
   readonly gl: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
   readonly chase: ChaseCamera;
@@ -393,6 +395,28 @@ export class Renderer {
     return this.garage.getProjection();
   }
 
+  /** Prefiltered sky + ground for reflections, rendered once per time of day. */
+  private skyReflection(tod: TimeOfDay): THREE.Texture {
+    let rt = this.skyMaps.get(tod);
+    if (!rt) {
+      const scene = new THREE.Scene();
+      const sky = new THREE.Mesh(new THREE.SphereGeometry(400, 24, 12), this.skyMat);
+      const ground = new THREE.Mesh(
+        new THREE.CircleGeometry(380, 24).rotateX(-Math.PI / 2).translate(0, -2, 0),
+        new THREE.MeshBasicMaterial({ color: LIGHTING[tod].hemiGround, fog: false }),
+      );
+      scene.add(sky, ground);
+      const pmrem = new THREE.PMREMGenerator(this.gl);
+      rt = pmrem.fromScene(scene, 0.02);
+      pmrem.dispose();
+      sky.geometry.dispose();
+      ground.geometry.dispose();
+      ground.material.dispose();
+      this.skyMaps.set(tod, rt);
+    }
+    return rt.texture;
+  }
+
   setTimeOfDay(tod: TimeOfDay): void {
     this.timeOfDay = tod;
     const p = LIGHTING[tod];
@@ -417,6 +441,7 @@ export class Renderer {
     this.rain.setEnabled(tod === 'monsoon');
     this.birds.mesh.visible = tod !== 'monsoon' && tod !== 'night';
     this.env?.setTimeOfDay?.(tod);
+    if (!this.lowSpec && this.env?.setEnvironmentMap) this.env.setEnvironmentMap(this.skyReflection(tod));
     this.garage.setTimeOfDay(tod);
     this.gl.toneMappingExposure = this.garageMode ? this.garage.exposure : p.exposure;
   }
