@@ -10,6 +10,8 @@ import { GROUND_FLOOR_H, makeCityFacadeMaterial, setFacadeTimeOfDay, STOREY_H } 
 import { buildParkedBikeGeometry, PARKED_BIKE_COLORS } from './parkedBikes';
 import type { TimeOfDay } from './Renderer';
 import { buildSaddarLandmark } from './SaddarLandmarks';
+import { StreetDetail } from './StreetDetail';
+import type { WallFace } from './StreetDetail';
 import { paint } from './strip';
 import {
   asphaltTexture,
@@ -481,12 +483,15 @@ export class CityScenery {
 
   private readonly repeatTexCache = new Map<object, THREE.Texture>();
   private readonly repeatMatCache = new Map<string, THREE.MeshLambertMaterial>();
+  private readonly detail: StreetDetail;
+  private readonly wallFaces: WallFace[] = [];
   private readonly castShadows: boolean;
   private readonly lowSpec: boolean;
 
   constructor(lowSpec: boolean) {
     this.lowSpec = lowSpec;
     this.castShadows = !lowSpec;
+    this.detail = new StreetDetail(lowSpec);
     const map = cityMap();
     this.ground(map);
     this.roads(map);
@@ -506,6 +511,9 @@ export class CityScenery {
     this.parkedClutter(map);
     this.yards(map);
     this.ramps(map);
+    this.detail.populate(map, this.wallFaces, this.occupied, (x, z) => this.nearBridge(map, x, z, 14, 6));
+    this.wallFaces.length = 0;
+    if (this.detail.mesh) this.group.add(this.detail.mesh);
     this.flushSurfaces();
     this.landmarks(map);
     this.flushAllChunks();
@@ -660,6 +668,7 @@ export class CityScenery {
       }
     }
     this.visibleChunks = vis;
+    this.detail.update(x, z);
     if (this.dirtyInsts.size > 0) {
       for (const m of this.dirtyInsts) m.instanceMatrix.needsUpdate = true;
     }
@@ -691,6 +700,7 @@ export class CityScenery {
   }
 
   dispose(): void {
+    this.detail.dispose();
     for (const b of this.ownedBatches) b.dispose();
     for (const im of this.ownedInsts) im.dispose();
     for (const g of this.ownedGeos) g.dispose();
@@ -1745,6 +1755,11 @@ export class CityScenery {
 
         const fRy = localRy + ry;
         const clearFront = !map.isRoad(fx + nx * 1.4, fz + nz * 1.4) && !map.onIsland(fx + nx * 1.4, fz + nz * 1.4);
+        const face: WallFace = {
+          b, nx, nz, x: fx, z: fz, half, ry: fRy, primary: isPrimary, bayW: spec.bayW, storeysH, glass: arch === 3, taken: [], balconies: [],
+        };
+        this.wallFaces.push(face);
+        const take = (off: number, w: number, y0: number, y1: number) => face.taken.push([off - w / 2, off + w / 2, y0, y1]);
 
         if (isPrimary) {
           // Ground-floor sign cleanly in fascia band (y = base + 3.60 m) above awnings
@@ -1752,6 +1767,7 @@ export class CityScenery {
           const off = rng.range(-(half - w / 2 - 0.4), half - w / 2 - 0.4) * 0.55;
           const ax = fx + nx * 0.06 - nz * off, az = fz + nz * 0.06 + nx * off;
           const signIdx = pickUniqueIdx(usedSigns, ax, az, SHOP_SIGN_COUNT, rng);
+          take(off, w, 3, 4.2);
           this.accumFor(ax, az).signs[signIdx].push(place(ax, base + 3.6, -az, fRy, w, Math.min(1.08, Math.max(0.84, w / 5.4)), 1));
 
           if (b.storeys >= 2 && half >= 4.5 && rng.chance(0.4)) {
@@ -1759,6 +1775,7 @@ export class CityScenery {
             const off2 = rng.range(-(half - w2 / 2 - 0.4), half - w2 / 2 - 0.4) * 0.5;
             const ax2 = fx + nx * 0.09 - nz * off2, az2 = fz + nz * 0.09 + nx * off2;
             const signIdx2 = pickUniqueIdx(usedSigns, ax2, az2, SHOP_SIGN_COUNT, rng);
+            take(off2, w2, GROUND_FLOOR_H - 0.1, GROUND_FLOOR_H + 0.95);
             this.accumFor(ax2, az2).signs[signIdx2].push(place(ax2, base + GROUND_FLOOR_H + 0.42, -az2, fRy, w2, Math.min(1.02, w2 / 5.0), 1));
           }
 
@@ -1770,6 +1787,7 @@ export class CityScenery {
             const vx = fx + nx * out - nz * bo, vz = fz + nz * out + nx * bo;
             const vh = rng.range(2.6, 3.6);
             const nvIdx = pickUniqueIdx(usedNeonsV, vx, vz, NEON_V_COUNT, rng);
+            take(bo, 0.5, GROUND_FLOOR_H + 0.4, GROUND_FLOOR_H + 0.4 + vh);
             this.accumFor(vx, vz).neonV[nvIdx].push(place(vx, base + GROUND_FLOOR_H + 0.4 + vh / 2, -vz, fRy + Math.PI / 2, 1.05, vh, 1));
           }
 
@@ -1778,6 +1796,7 @@ export class CityScenery {
             const no = rng.range(-(half - nw / 2 - 0.4), half - nw / 2 - 0.4) * 0.6;
             const st = rng.int(1, Math.min(2, b.storeys - 2));
             const hx = fx + nx * 0.12 - nz * no, hz = fz + nz * 0.12 + nx * no;
+            take(no, nw, GROUND_FLOOR_H + st * STOREY_H - 0.15 - nw / 8, GROUND_FLOOR_H + st * STOREY_H - 0.15 + nw / 8);
             this.accumFor(hx, hz).neonH[rng.int(0, NEON_H_COUNT - 1)].push(place(hx, base + GROUND_FLOOR_H + st * STOREY_H - 0.15, -hz, fRy, nw, nw / 4, 1));
           }
 
@@ -1789,6 +1808,7 @@ export class CityScenery {
             const striped = (arch === 1 || arch === 5) && rng.chance(0.45);
             const proto = striped ? (rng.chance(0.55) ? awningRedStripedGeo : awningGreenStripedGeo) : awningSolidGeo;
             const tint = striped ? undefined : awningPalette[rng.int(0, awningPalette.length - 1)];
+            take(awOff, awW, 2.2, 2.8);
             pushClutterGeo(awx, awz, proto, place(awx, base + 2.66, -awz, fRy, awW, 1, 1), tint);
           }
 
@@ -1806,6 +1826,7 @@ export class CityScenery {
               const finStep = 3.8;
               for (let fo = -half + 1.8; fo <= half - 1.8; fo += finStep) {
                 const finX = fx + nx * 0.14 - nz * fo, finZ = fz + nz * 0.14 + nx * fo;
+                take(fo, 0.3, GROUND_FLOOR_H, GROUND_FLOOR_H + finH);
                 pushClutterGeo(finX, finZ, boxSolidGeo, place(finX, base + GROUND_FLOOR_H, -finZ, fRy, 0.18, finH, 0.28), trimCol);
               }
             }
@@ -1817,6 +1838,7 @@ export class CityScenery {
             const vx = fx + nx * 0.78 - nz * bo, vz = fz + nz * 0.78 + nx * bo;
             const vh = rng.range(2.6, 3.4);
             const nvIdx = pickUniqueIdx(usedNeonsV, vx, vz, NEON_V_COUNT, rng);
+            take(bo, 0.5, GROUND_FLOOR_H + 0.4, GROUND_FLOOR_H + 0.4 + vh);
             this.accumFor(vx, vz).neonV[nvIdx].push(place(vx, base + GROUND_FLOOR_H + 0.4 + vh / 2, -vz, fRy + Math.PI / 2, 1.05, vh, 1));
           }
           if (map.nearRoad(fx + nx * 1.2, fz + nz * 1.2, 7.0) && rng.chance(0.4)) {
@@ -1824,6 +1846,7 @@ export class CityScenery {
             const off = rng.range(-(half - w / 2 - 0.4), half - w / 2 - 0.4) * 0.5;
             const ax = fx + nx * 0.06 - nz * off, az = fz + nz * 0.06 + nx * off;
             const signIdx = pickUniqueIdx(usedSigns, ax, az, SHOP_SIGN_COUNT, rng);
+            take(off, w, 3, 4.2);
             this.accumFor(ax, az).signs[signIdx].push(place(ax, base + 3.6, -az, fRy, w, Math.min(1.02, w / 5.2), 1));
           }
         }
@@ -1843,6 +1866,8 @@ export class CityScenery {
             if (by + 1.1 >= base + storeysH) break;
             if (b.storeys > 3 && rng.chance(0.28)) continue;
             pushClutterGeo(bx, bz, bProto, place(bx, by, -bz, fRy, bLen, 1, 1));
+            take(bOff, bLen, by - base - 0.1, by - base + 1.05);
+            face.balconies.push({ off: bOff, y: by - base, len: bLen, out: styleRoll === 2 ? 0.28 : 0.6 });
             if (rng.chance(0.55)) {
               const pieces = rng.int(2, 4);
               for (let k = 0; k < pieces; k++) {
